@@ -317,3 +317,114 @@ def test_a_reserved_name_and_a_sheet_without_a_frozen_row(tmp_path):
     assert root.find("m:sheetViews/m:sheetView/m:pane", NS) is None
     assert root.find("m:sheetProtection", NS) is None
     assert root.find("m:sheetViews/m:sheetView/m:selection", NS).get("activeCell") == "A1"
+
+
+# ------------------------------------------------------------------ chosen columns only
+
+NOTE_WORDS = "an invented note that must never be read"
+CHOSEN_STRINGS = (
+    "<si><t>Row</t></si>"
+    "<si><t>Answer</t></si>"
+    f"<si><t>{NOTE_WORDS}</t></si>"
+    "<si><r><t>ye</t></r><r><t>s</t></r></si>"  # rich text
+    "<si><t>Note</t></si>"
+)
+
+
+def test_read_columns_keeps_only_the_chosen_cells_and_never_reads_a_note(tmp_path, monkeypatch):
+    data = (
+        '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>2</v></c>'
+        '<c r="E1" t="s"><v>1</v></c><c r="F1" t="s"><v>4</v></c></row>'
+        '<row r="2"><c r="A2"><v>1</v></c><c r="E2" t="s"><v>3</v></c>'
+        '<c r="F2" t="s"><v>2</v></c></row>'
+        '<row r="3"><c r="A3" t="inlineStr"><is><t>2</t></is></c><c r="E3"/>'
+        '<c r="F3" t="inlineStr"><is><t></t></is></c></row>'
+        '<row r="5"><c r="B5" t="s"><v>2</v></c></row>'  # nothing chosen in this row
+    )
+    hidden = '<row r="1"><c r="A1" t="s"><v>2</v></c></row>'
+    path = workbook(tmp_path, [("list", "hidden", hidden), ("r01", None, data)], CHOSEN_STRINGS)
+    looked_up = []
+    real_text = xlsx._text
+
+    def spy(element):
+        looked_up.append(real_text(element))
+        return looked_up[-1]
+
+    monkeypatch.setattr(xlsx, "_text", spy)
+    cells = xlsx.read_columns(path, read=(0, 4), present=(5,))
+    assert cells == {
+        1: ({0: "Row", 4: "Answer"}, frozenset({5})),
+        2: ({0: "1", 4: "yes"}, frozenset({5})),
+        3: ({0: "2"}, frozenset()),
+    }
+    assert NOTE_WORDS not in repr(cells)
+    assert all(NOTE_WORDS not in text for text in looked_up)
+    assert sorted(looked_up) == ["2", "Answer", "Row", "yes"]  # each wanted text once
+
+
+def test_read_columns_takes_inline_cells_without_references(tmp_path):
+    data = (
+        "<row><c t='inlineStr'><is><t>1</t></is></c><c/><c t='inlineStr'><is><t>no</t></is>"
+        "</c><c t='inlineStr'><is><r><t>x</t></r></is></c></row>"
+    )
+    path = workbook(tmp_path, [("r01", None, data)])
+    assert xlsx.read_columns(path, read=(0, 2), present=(3,)) == {
+        1: ({0: "1", 2: "no"}, frozenset({3}))
+    }
+    with pytest.raises(ValueError, match="either read or checked"):
+        xlsx.read_columns(path, read=(0,), present=(0,))
+
+
+def test_read_columns_refuses_what_it_cannot_read(tmp_path, monkeypatch):
+    only_hidden = workbook(tmp_path, [("list", "hidden", "")], name="hidden.xlsx")
+    with pytest.raises(WorkbookError, match="no visible sheet"):
+        xlsx.read_columns(only_hidden, read=(0,))
+    missing = workbook(tmp_path, [("r01", None, "<row><c t='s'><v>7</v></c></row>")], "")
+    with pytest.raises(WorkbookError, match="names a missing text"):
+        xlsx.read_columns(missing, read=(0,))
+    no_strings = workbook(tmp_path, [("r01", None, "<row><c t='s'><v>0</v></c></row>")], name="n")
+    with pytest.raises(WorkbookError, match="names a missing text"):
+        xlsx.read_columns(no_strings, read=(0,))
+    no_index = workbook(tmp_path, [("r01", None, "<row><c t='s'><v>a</v></c></row>")], name="i")
+    with pytest.raises(WorkbookError, match="names no text"):
+        xlsx.read_columns(no_index, read=(0,))
+    doctype = '<!DOCTYPE x [<!ENTITY a "b">]><sst/>'
+    path = workbook(
+        tmp_path,
+        [("r01", None, "<row><c t='s'><v>0</v></c></row>")],
+        "",
+        name="d.xlsx",
+        overrides={"xl/sharedStrings.xml": doctype},
+    )
+    with pytest.raises(WorkbookError, match="declares a document type"):
+        xlsx.read_columns(path, read=(0,))
+    with pytest.raises(WorkbookError, match="is damaged"):
+        xlsx.read_columns(workbook(tmp_path, [("r01", None, "<row>")], name="b"), read=(0,))
+    monkeypatch.setattr(xlsx, "MAX_PART", 10)
+    with pytest.raises(WorkbookError, match="too large"):
+        xlsx.read_columns(workbook(tmp_path, [("r01", None, "")], name="big"), read=(0,))
+
+
+def test_saved_time_reads_only_the_core_properties_modified_time(tmp_path):
+    plain = write_workbook(tmp_path / "plain.xlsx", sheet())
+    assert xlsx.saved_time(plain) is None  # this package's own sheets carry no properties
+    core = (
+        '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/'
+        'core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:dcterms="http://purl.org/dc/terms/"><dc:creator>Invented Person</dc:creator>'
+        "<dcterms:modified>2026-11-15T18:40:24Z</dcterms:modified></cp:coreProperties>"
+    )
+    saved = workbook(
+        tmp_path, [("r01", None, "")], name="s.xlsx", overrides={"docProps/core.xml": core}
+    )
+    assert xlsx.saved_time(saved) == "2026-11-15T18:40:24Z"
+    empty = core.replace("2026-11-15T18:40:24Z", "")
+    blank = workbook(
+        tmp_path, [("r01", None, "")], name="e.xlsx", overrides={"docProps/core.xml": empty}
+    )
+    assert xlsx.saved_time(blank) is None
+    none = core.replace("<dcterms:modified>2026-11-15T18:40:24Z</dcterms:modified>", "")
+    absent = workbook(
+        tmp_path, [("r01", None, "")], name="a.xlsx", overrides={"docProps/core.xml": none}
+    )
+    assert xlsx.saved_time(absent) is None

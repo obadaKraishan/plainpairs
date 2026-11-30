@@ -28,6 +28,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape, quoteattr
 
+from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as SafeTree
 
 MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -463,48 +464,189 @@ def _rows(root: ElementTree.Element, shared: list[str], path: Path) -> list:
     return rows
 
 
+def _open(path: Path) -> zipfile.ZipFile:
+    try:
+        return zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise WorkbookError(f"{path} is not an Excel workbook (.xlsx).") from exc
+
+
+def _book(
+    archive: zipfile.ZipFile, path: Path
+) -> tuple[str, dict[str, tuple[str, str]], str | None]:
+    """The workbook part's name, its relationships, and its shared strings part (or None)."""
+    package = _relations(archive, "", path)  # _rels/.rels
+    main = next(
+        (target for kind, target in package.values() if kind.endswith("/officeDocument")),
+        "xl/workbook.xml",
+    )
+    if main not in archive.namelist():
+        raise WorkbookError(f"{path} is not an Excel workbook (.xlsx): it has no workbook.")
+    relations = _relations(archive, main, path)
+    strings_part = next(
+        (target for kind, target in relations.values() if kind.endswith("/sharedStrings")),
+        None,
+    )
+    if strings_part not in archive.namelist():
+        strings_part = None
+    return main, relations, strings_part
+
+
+def _worksheets(
+    archive: zipfile.ZipFile, main: str, relations: dict[str, tuple[str, str]], path: Path
+) -> list[tuple[str, bool, str]]:
+    """The workbook's worksheets in order: name, whether hidden, and the part's name."""
+    found = []
+    workbook = _xml(archive, main, path)
+    listed = next((child for child in workbook if _local(child.tag) == "sheets"), ())
+    for entry in listed:
+        if _local(entry.tag) != "sheet":
+            continue
+        rel_id = next(
+            (v for k, v in entry.attrib.items() if k.startswith("{") and _local(k) == "id"),
+            "",
+        )
+        kind, target = relations.get(rel_id, ("", ""))
+        if not kind.endswith("/worksheet"):
+            continue  # a chart sheet or a dialog sheet: no cells
+        hidden = entry.get("state", "visible") in ("hidden", "veryHidden")
+        found.append((entry.get("name", ""), hidden, target))
+    return found
+
+
 def read_workbook(path: str | Path) -> list[ReadSheet]:
     """Every sheet of a workbook, in the workbook's order. Raises WorkbookError when the file
     is not a workbook or can't be read."""
     path = Path(path)
-    try:
-        archive = zipfile.ZipFile(path)
-    except (zipfile.BadZipFile, OSError) as exc:
-        raise WorkbookError(f"{path} is not an Excel workbook (.xlsx).") from exc
-    with archive:
-        package = _relations(archive, "", path)  # _rels/.rels
-        main = next(
-            (target for kind, target in package.values() if kind.endswith("/officeDocument")),
-            "xl/workbook.xml",
-        )
-        if main not in archive.namelist():
-            raise WorkbookError(f"{path} is not an Excel workbook (.xlsx): it has no workbook.")
-        relations = _relations(archive, main, path)
-        strings_part = next(
-            (target for kind, target in relations.values() if kind.endswith("/sharedStrings")),
-            None,
-        )
+    with _open(path) as archive:
+        main, relations, strings_part = _book(archive, path)
         shared = []
-        if strings_part and strings_part in archive.namelist():
+        if strings_part:
             strings = _xml(archive, strings_part, path)
             shared = [_text(item) for item in strings if _local(item.tag) == "si"]
-        sheets = []
-        workbook = _xml(archive, main, path)
-        listed = next((child for child in workbook if _local(child.tag) == "sheets"), ())
-        for entry in listed:
-            if _local(entry.tag) != "sheet":
+        return [
+            ReadSheet(name, hidden, tuple(_rows(_xml(archive, target, path), shared, path)))
+            for name, hidden, target in _worksheets(archive, main, relations, path)
+        ]
+
+
+# ------------------------------------------------------------------ chosen columns only
+
+#: The kind of a workbook's core properties (where its program writes when it was saved).
+_CORE = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
+_MODIFIED = "{http://purl.org/dc/terms/}modified"
+
+
+def _stream(archive: zipfile.ZipFile, name: str, path: Path):
+    """A part's XML as (event, element) pairs, start and end, read as a stream with defusedxml
+    (no document type, no entities); the caller clears what it is done with."""
+    try:
+        info = archive.getinfo(name)
+    except KeyError as exc:
+        raise WorkbookError(f"{path} is not a complete workbook: {name} is missing.") from exc
+    if info.file_size > MAX_PART:
+        raise WorkbookError(f"{path} is too large to be a review sheet ({name}).")
+    try:
+        with archive.open(name) as part:
+            yield from SafeTree.iterparse(part, events=("start", "end"), forbid_dtd=True)
+    except DefusedXmlException as exc:
+        raise WorkbookError(f"{path} declares a document type in {name}; it is not read.") from exc
+    except ElementTree.ParseError as exc:
+        raise WorkbookError(f"{path} is damaged: {name} can't be read ({exc}).") from exc
+
+
+def _has_value(cell: ElementTree.Element) -> bool:
+    """Whether a cell holds anything, decided without looking up its text: a shared string
+    is only an index here, and an inline string counts when any of its runs is not empty."""
+    if cell.get("t") == "inlineStr":
+        return any(child.text for child in cell.iter() if _local(child.tag) == "t")
+    return any((child.text or "").strip() for child in cell if _local(child.tag) == "v")
+
+
+def read_columns(
+    path: str | Path, read: tuple[int, ...], present: tuple[int, ...] = ()
+) -> dict[int, tuple[dict[int, str], frozenset[int]]]:
+    """Chosen cells of the first visible sheet, by row number (from 1): the text of the cells
+    in the ``read`` columns (from 0 for column A; empty cells left out), and the ``present``
+    columns whose cell holds anything.
+
+    No other cell's text is ever looked up. The sheet and its shared strings are read as
+    streams; only the shared strings that a ``read`` cell names are turned into text, and a
+    ``present`` cell is decided from its own element (see :func:`_has_value`), so the words of
+    a note column are never read."""
+    path = Path(path)
+    if set(read) & set(present):
+        raise ValueError("a column is either read or checked for presence, not both.")
+    rows: dict[int, tuple[dict[int, str], set[int]]] = {}
+    wanted: dict[int, list[tuple[int, int]]] = {}  # shared string index -> its cells
+    with _open(path) as archive:
+        main, relations, strings_part = _book(archive, path)
+        visible = [t for _, hidden, t in _worksheets(archive, main, relations, path) if not hidden]
+        if not visible:
+            raise WorkbookError(f"{path} has no visible sheet.")
+        number, column = 0, -1
+        for event, element in _stream(archive, visible[0], path):
+            tag = _local(element.tag)
+            if event == "start":
+                if tag == "row":
+                    number, column = int(element.get("r") or number + 1), -1
                 continue
-            rel_id = next(
-                (v for k, v in entry.attrib.items() if k.startswith("{") and _local(k) == "id"),
-                "",
-            )
-            kind, target = relations.get(rel_id, ("", ""))
-            if not kind.endswith("/worksheet"):
-                continue  # a chart sheet or a dialog sheet: no cells
-            rows = _rows(_xml(archive, target, path), shared, path)
-            hidden = entry.get("state", "visible") in ("hidden", "veryHidden")
-            sheets.append(ReadSheet(entry.get("name", ""), hidden, tuple(rows)))
-        return sheets
+            if tag == "c":
+                ref = element.get("r")
+                column = _column(ref) if ref else column + 1
+                if column in present or column in read:
+                    texts, filled = rows.setdefault(number, ({}, set()))
+                if column in present:
+                    if _has_value(element):
+                        filled.add(column)
+                elif column in read and element.get("t") == "s":
+                    value = next((c.text or "" for c in element if _local(c.tag) == "v"), "")
+                    try:
+                        wanted.setdefault(int(value), []).append((number, column))
+                    except ValueError as exc:
+                        raise WorkbookError(f"{path} is damaged: a cell names no text.") from exc
+                elif column in read:
+                    text = _cell_text(element, [], path)
+                    if text:
+                        texts[column] = text
+                element.clear()
+            elif tag == "row":
+                element.clear()
+        if wanted and not strings_part:
+            raise WorkbookError(f"{path} is damaged: a cell names a missing text.")
+        index = 0
+        for event, element in _stream(archive, strings_part, path) if wanted else ():
+            if event != "end" or _local(element.tag) != "si":
+                continue
+            cells = wanted.pop(index, ())
+            text = _lines(_text(element)) if cells else ""
+            for number, column in cells if text else ():
+                rows[number][0][column] = text
+            index += 1
+            element.clear()
+        if wanted:
+            raise WorkbookError(f"{path} is damaged: a cell names a missing text.")
+    return {n: (texts, frozenset(filled)) for n, (texts, filled) in sorted(rows.items())}
+
+
+def saved_time(path: str | Path) -> str | None:
+    """When the workbook was last saved, as its program wrote it in the core properties
+    (``dcterms:modified``, an ISO 8601 time), or None when it wrote none. No other property
+    is kept."""
+    path = Path(path)
+    with _open(path) as archive:
+        package = _relations(archive, "", path)
+        core = next((t for kind, t in package.values() if kind == _CORE), "docProps/core.xml")
+        if core not in archive.namelist():
+            return None
+        stream = _stream(archive, core, path)
+        try:
+            for event, element in stream:
+                if event == "end" and element.tag == _MODIFIED:
+                    return (element.text or "").strip() or None
+        finally:
+            stream.close()
+    return None
 
 
 # ------------------------------------------------------------------ data workbooks
