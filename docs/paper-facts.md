@@ -14,6 +14,7 @@ much is in the files and measure nothing.
 | **K** | [`codebook.md`](codebook.md) (version 1), section "Status: trusted or experimental" | checked 2026-11-15 |
 | **A** | [`method.md`](method.md), section 7 (alignment), and the hand sheet's result file `data/interim/sheet/sheet-result-seed20261116.json` (written by `plainpairs sheet-check`; not published) | scored 2026-11-15 |
 | **Z** | the Zenodo record of the software and documents, <https://zenodo.org/records/24267451> | published 2026-11-16 |
+| **A2** | the second pass's result file `data/interim/sheet/sheet-agree-seed20261130.json` (written by `plainpairs sheet-agree` from the first sheet, the recheck copy and their two keys; not published) | scored 2026-11-30 |
 
 ## 1. The release
 | fact | value | from |
@@ -198,7 +199,62 @@ Section pairs per configuration: `current` 143,885, `unlisted` 106,944 (M).
 - The Spanish index is provisional (its syllable rule was tested on 46 words) and is never set
   beside an English grade.
 - The code check and the alignment check were each done by one reader; ten rows per heading key
-  give wide intervals.
+  give wide intervals. The alignment sheet was coded twice by that reader, 15 days apart
+  (section 11): a measure of one reader's consistency, not of agreement between readers.
+
+## 11. The alignment sheet's second pass (A2, A)
+The same reader coded the same 100 pairs a second time, blind to the first pass: the recheck
+copy holds them in a new order drawn with seed 20261130 (`plainpairs sheet-recheck`). The two
+passes were matched through their keys (set id, version, kind, segment index) and scored once
+(`plainpairs sheet-agree`), which reads only the answers and whether a note was written. Each
+interval for agreement is a Wilson 95% interval; each interval for kappa is a percentile 95%
+bootstrap interval, 10,000 resamples of pairs within heading keys (seed 20261130). The
+published `rule_status` comes from the first pass (section 9) and does not change.
+
+| figure | value | from | date |
+|---|---|---|---|
+| first pass saved (the workbook's saved time) | 2026-11-15 18:40 UTC | A2 | 2026-11-30 |
+| second pass saved (the workbook's saved time) | 2026-11-30 14:53 UTC | A2 | 2026-11-30 |
+| gap between the passes | 14.8 days (15 calendar days) | A2 | 2026-11-30 |
+| pairs, matched through the two keys | 100, 10 per heading key | A2 | 2026-11-30 |
+| same answer (yes, partly, no) | 94 of 100, 94% (87.5% to 97.2%) | A2 | 2026-11-30 |
+| Cohen's kappa, three answers | 0.896 (0.813 to 0.965) | A2 | 2026-11-30 |
+| kappa with linear weights (yes, partly, no in order) | 0.921 (0.855 to 0.974) | A2 | 2026-11-30 |
+| same side of the release rule ("yes or partly" against "no") | 98 of 100, 98% (93.0% to 99.4%) | A2 | 2026-11-30 |
+| Cohen's kappa on that split | 0.926 (0.810 to 1.000) | A2 | 2026-11-30 |
+| resamples in which a kappa was undefined | 0 of 10,000 | A2 | 2026-11-30 |
+| rows with a note, first / second pass | 0 / 43 (4 of the 43 on the 6 pairs that differ) | A2 | 2026-11-30 |
+| heading keys whose `rule_status` the second pass alone would change | none | A2 | 2026-11-30 |
+
+The two passes, as counts (rows the first pass, columns the second):
+
+| first pass | yes | partly | no | total |
+|---|---:|---:|---:|---:|
+| yes | 55 | 2 | 0 | 57 |
+| partly | 2 | 24 | 2 | 28 |
+| no | 0 | 0 | 15 | 15 |
+| total | 57 | 26 | 17 | 100 |
+
+On the release rule's split: 83 pairs "yes or partly" both times, 15 "no" both times, 2 "yes or
+partly" first and "no" second, 0 the other way. Each of the 6 pairs that differ moved one step on
+the scale; none went from "yes" to "no" or back.
+
+Per heading key (the second pass alone, under the 80% rule of section 9):
+
+| heading key | pairs that agree | on the split | yes | partly | no | yes or partly | `rule_status`, second pass | published (first pass) |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| how to take | 10 | 10 | 9 | 1 | 0 | 100% | `rule_released` | `rule_released` |
+| ingredients | 8 | 10 | 9 | 1 | 0 | 100% | `rule_released` | `rule_released` |
+| most important information | 10 | 10 | 7 | 3 | 0 | 100% | `rule_released` | `rule_released` |
+| side effects | 10 | 10 | 9 | 1 | 0 | 100% | `rule_released` | `rule_released` |
+| storage | 9 | 10 | 7 | 2 | 1 | 90% | `rule_released` | `rule_released` |
+| what it is | 10 | 10 | 7 | 3 | 0 | 100% | `rule_released` | `rule_released` |
+| who should not take it | 10 | 10 | 9 | 1 | 0 | 100% | `rule_released` | `rule_released` |
+| before taking | 10 | 10 | 0 | 7 | 3 | 70% | `similarity_only` | `similarity_only` |
+| what to avoid | 9 | 10 | 0 | 5 | 5 | 50% | `similarity_only` | `similarity_only` |
+| general information | 8 | 8 | 0 | 2 | 8 | 20% | `similarity_only` | `similarity_only` |
+
+Ten pairs a key give no useful interval, so the table gives counts only.
 
 ## Version 0.2.0 (the first weekly update; separate from the figures above)
 The paper describes version 0.1.0, so every section above keeps 0.1.0's figures. Version 0.2.0's
