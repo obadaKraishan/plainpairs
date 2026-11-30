@@ -570,6 +570,57 @@ def cmd_sheet_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sheet_agree(args: argparse.Namespace) -> int:
+    paths = (Path(args.first), Path(args.first_key), Path(args.second), Path(args.second_key))
+    if args.check_only:
+        ready = sheet.readiness(*paths)
+        n = ready["pairs"]
+        for name in ("first", "second"):
+            r = ready[name]
+            print(
+                f"{name} pass: {r['file']} (key {r['key']}), saved {r['saved']} from "
+                f"{r['saved_from']}; {r['rows']} rows matched through its key; answered yes, "
+                f"partly or no: {r['answered_yes_partly_or_no']} of {n}; blank {r['blank']}; "
+                f"other {r['other']}; notes written {r['notes']}"
+            )
+        print("ready to score" if ready["ready"] else "not ready: every row needs an answer")
+        return 0 if ready["ready"] else 1
+    out = sheet.agree(*paths, seed=args.seed, resamples=args.resamples)
+
+    def kappa_line(name: str, k: dict) -> str:
+        low, high = k["bootstrap_95"]
+        return f"{name} {k['value']} (bootstrap 95% {low} to {high})"
+
+    for title, part in (("three answers", "three_way"), ("release split", "release_split")):
+        r = out[part]
+        a = r["agreement"]
+        line = (
+            f"{title}: agree {a['agree']} of {a['pairs']} ({a['share']:.0%}, Wilson 95% "
+            f"{a['wilson_95'][0]} to {a['wilson_95'][1]}); {kappa_line('kappa', r['kappa'])}"
+        )
+        if "kappa_linear" in r:
+            line += f"; {kappa_line('linear-weighted kappa', r['kappa_linear'])}"
+        print(line)
+        print(f"  table (rows first pass, columns second; {', '.join(r['table']['order'])}): ")
+        print("  " + " / ".join(" ".join(str(c) for c in row) for row in r["table"]["counts"]))
+    for heading, r in out["per_heading"].items():
+        s = r["second"]
+        print(
+            f"{heading:15} agree {r['agree']:>2} of {r['pairs']}  second pass: yes {s['yes']:>2}"
+            f"  partly {s['partly']:>2}  no {s['no']:>2}  yes or partly "
+            f"{s['share_yes_or_partly']:.0%}  -> {s['rule_status']} (first pass "
+            f"{r['first']['rule_status']})"
+        )
+    gap = out["gap"]
+    print(f"gap: {gap['elapsed_days']} days ({gap['calendar_days']} calendar days)")
+    print(
+        f"status the second pass alone would change: {', '.join(out['status_differs']) or 'none'}"
+    )
+    if args.json:
+        Path(args.json).write_text(json.dumps(out, indent=1, sort_keys=True), encoding="utf-8")
+    return 0
+
+
 def cmd_release_check(args: argparse.Namespace) -> int:
     src = Path(args.tables)
     summary = json.loads((src / "build_summary.json").read_text(encoding="utf-8"))
@@ -865,6 +916,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", required=True)
     p.add_argument("--json", default="")
     p.set_defaults(func=cmd_sheet_check)
+
+    p = sub.add_parser(
+        "sheet-agree",
+        help="two passes of the hand sheet by one coder compared (agreement and kappa)",
+    )
+    p.add_argument("first", help="the first filled sheet")
+    p.add_argument("first_key", help="its key")
+    p.add_argument("second", help="the second pass (the sheet-recheck copy), filled")
+    p.add_argument("second_key", help="its key")
+    p.add_argument(
+        "--check-only",
+        action="store_true",
+        help="only say whether both passes can be scored (never how many of each answer)",
+    )
+    p.add_argument("--seed", type=int, default=sheet.AGREE_SEED, help="the bootstrap's seed")
+    p.add_argument("--resamples", type=int, default=sheet.RESAMPLES)
+    p.add_argument("--json", default="")
+    p.set_defaults(func=cmd_sheet_agree)
 
     p = sub.add_parser("release-check", help="fail loudly on anything a release must not have")
     p.add_argument("--tables", default="data/interim/tables")
