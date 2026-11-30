@@ -7,6 +7,18 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `plainpairs sheet-agree FIRST KEY RECHECK KEY`: two passes of the hand sheet by one coder
+  compared, the pairs matched through the two keys: agreement with a Wilson interval, Cohen's
+  kappa and kappa with linear weights with bootstrap intervals (resampled within heading keys),
+  the release rule's split ("yes or partly" against "no"), and each heading key's `rule_status`
+  from the second pass alone beside the published one. `--check-only` says only whether every
+  row is answered. It reads the row number and answer columns and whether a note was written,
+  never a note's words (`xlsx.read_columns`, `xlsx.saved_time`).
+- The alignment sheet's second pass, by the same reader 15 days after the first (2026-11-30):
+  94 of 100 answers the same (kappa 0.896; 0.921 with linear weights), 98 of 100 on the same
+  side of the release rule (kappa 0.926); no heading key would change its `rule_status`. The
+  release keeps the first pass's statuses. `docs/paper-facts.md` (section 11, and the limits)
+  and `docs/method.md` (section 7) give the figures.
 - The weekly workflow is switched on: it runs every Monday at 07:23 UTC and delivers a ready
   version as a draft pull request on the dataset (`DELIVERY_ENABLED: "true"`); the README says
   so.

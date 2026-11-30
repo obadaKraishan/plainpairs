@@ -169,6 +169,11 @@ structure. The corpus uses it where it can, and says so on every label.
   Ten rows a key make wide intervals: a key at 100% may still be well under it. The three keys
   that failed are the two whose mapping points to three sections at once ("before taking",
   "avoid") and the one whose mapping is this project's own choice ("general information").
+- **Second pass** (the same reader, 2026-11-30, 15 days later; the same 100 pairs in a new
+  order, blind to the first; `plainpairs sheet-agree`): 94 of 100 answers the same (Wilson 95%
+  87.5% to 97.2%), Cohen's kappa 0.896 (bootstrap 95% 0.813 to 0.965), 0.921 with linear weights
+  (0.855 to 0.974); 98 of 100 on the same side of the release rule (kappa 0.926, 0.810 to
+  1.000); no heading key would change its `rule_status`, which stays the first pass's.
 
 ## 8. Listed now
 Two small official lists say whether a label's product is still listed, each read on the day
