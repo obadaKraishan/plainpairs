@@ -61,6 +61,11 @@ All notable changes to this project are recorded here. The format follows
   beside the all-versions DOI (10.5281/zenodo.24267450), in the README, `CITATION.cff`
   (`identifiers`) and `docs/paper-facts.md`.
 
+### Removed
+- `.github/dependabot.yml`: Dependabot no longer opens pull requests. Action versions are
+  updated by hand, still pinned to full commit SHAs, and the comment at the top of `ci.yml`
+  says so.
+
 ## [0.2.0] - 2026-11-27
 
 The first weekly update and the first version with the easy-access files. The corpus, version
