@@ -4,6 +4,7 @@ import copy
 import json
 
 import pyarrow.parquet as pq
+import pytest
 
 from plainpairs import tables, update
 from tests.label_samples import PLR_WITH_GUIDE
@@ -182,6 +183,10 @@ class FakeSources:
     def dailymed_download(self, choice):
         return []
 
+    def dailymed_members(self, choice, need):
+        self.need = need
+        return [], {}
+
 
 def _previous(tmp_path):
     root = write_export(tmp_path / "bulk")
@@ -349,3 +354,301 @@ def test_the_card_says_how_to_load_a_weekly_version(made):  # noqa: F811
     card = (p / "README.md").read_text(encoding="utf-8")
     assert "**Which version.**" in card and 'revision="COMMIT"' in card
     assert "**Which version.**" not in access.start_here_section(m, kaggle=True)
+
+
+# --- a month's end: DailyMed folds a month's weekly files into one monthly file ---------------
+
+#: The page as it looked on 2026-12-09 (invented checksums): monthly files for October and
+#: November, the week that runs into December, and the current week day by day.
+PAGE_DEC = (
+    "<html><body><ul>"
+    + _item("dm_spl_monthly_update_nov2026.zip", "5,993", "2.41GB", "1" * 32)
+    + _item("dm_spl_monthly_update_oct2026.zip", "4,131", "1.67GB", "2" * 32)
+    + _item("dm_spl_weekly_update_113026_120426.zip", "1,158", "559.92MB", "3" * 32)
+    + _item("dm_spl_daily_update_12072026.zip", "570", "216.91MB", "4" * 32)
+    + _item("dm_spl_daily_update_12082026.zip", "315", "117.51MB", "5" * 32)
+    + "<li>dm_spl_monthly_update_sep2026.zip [ HTTPS / FTP ] Number of labels: 9</li>"
+    + "</ul></body></html>"
+)
+
+
+def _month(name, first, last):
+    return update.UpdateFile(name, "u", last, 1, "1GB", "0" * 32, first, "monthly")
+
+
+def test_monthly_files_are_read_from_the_page():
+    files = update.daily_updates(PAGE_DEC)
+    monthly = [f for f in files if f.kind == "monthly"]
+    assert [(f.name, f.first_day, f.day, f.labels, f.size_text) for f in monthly] == [
+        ("dm_spl_monthly_update_oct2026.zip", "2026-10-01", "2026-10-31", 4131, "1.67GB"),
+        ("dm_spl_monthly_update_nov2026.zip", "2026-11-01", "2026-11-30", 5993, "2.41GB"),
+    ]  # the unlinked one is left out
+    assert monthly[1].size_bytes_upper == int(2.41 * 2**30) and len(monthly[1].days) == 30
+    assert update._month("xyz2026") is None
+
+
+def test_a_gap_day_covered_only_by_a_monthly_file():
+    # 0.2.1 read DailyMed through 2026-11-26; on 2026-12-09 the week of 11-23 is gone from the
+    # page, folded into November's monthly file, which covers 11-27.
+    files = update.daily_updates(PAGE_DEC)
+    chosen = update.choose(files, "2026-11-26", "2026-12-09")
+    assert [f.name for f in chosen] == [
+        "dm_spl_monthly_update_nov2026.zip",
+        "dm_spl_weekly_update_113026_120426.zip",
+        "dm_spl_daily_update_12072026.zip",
+        "dm_spl_daily_update_12082026.zip",
+    ]
+    c = update.coverage(files, chosen, "2026-11-26", "2026-12-09")
+    assert c["weekdays"] == 9 and c["weekdays_covered"] == 8
+    assert c["weekdays_by_kind"] == {"weekly": 5, "daily": 2, "monthly": 1}
+    assert c["weekdays_missing"] == [] and c["weekdays_without_file"] == ["2026-12-09"]
+    assert {f["kind"] for f in c["files"]} == {"monthly", "weekly", "daily"}
+
+
+def test_a_gap_day_no_file_covers_still_stops():
+    files = [
+        f for f in update.daily_updates(PAGE_DEC) if f.name != "dm_spl_monthly_update_nov2026.zip"
+    ]
+    chosen = update.choose(files, "2026-11-26", "2026-12-09")
+    assert all(f.kind != "monthly" for f in chosen)  # October's file holds none of those days
+    c = update.coverage(files, chosen, "2026-11-26", "2026-12-09")
+    assert c["weekdays_missing"] == ["2026-11-27"]
+    assert c["weekdays_by_kind"] == {"weekly": 5, "daily": 2, "monthly": 0}
+
+
+def test_a_month_still_listed_week_by_week_is_read_from_its_weekly_files():
+    # Early in December: November's monthly file is up, its weekly files are still listed.
+    files = [
+        _month("nov", "2026-11-01", "2026-11-30"),
+        _week("2026-11-16", "2026-11-20", "w1120"),
+        _week("2026-11-23", "2026-11-27", "w1127"),
+        _week("2026-11-30", "2026-12-04", "w1204"),
+    ]
+    chosen = update.choose(files, "2026-11-20", "2026-12-04")
+    assert [f.name for f in chosen] == ["w1127", "w1204"]  # nothing is read twice
+    c = update.coverage(files, chosen, "2026-11-20", "2026-12-04")
+    assert c["weekdays_by_kind"] == {"weekly": 10, "daily": 0, "monthly": 0}
+    assert c["weekdays_missing"] == []
+
+
+def test_a_monthly_file_covers_only_the_days_no_other_file_covers():
+    files = [_month("oct", "2026-10-01", "2026-10-31"), _month("nov", "2026-11-01", "2026-11-30")]
+    files += [_week("2026-11-30", "2026-12-04", "w1204"), _day("2026-12-07")]
+    chosen = update.choose(files, "2026-10-29", "2026-12-07")
+    assert [f.name for f in chosen] == ["oct", "nov", "w1204", "d2026-12-07"]
+    c = update.coverage(files, chosen, "2026-10-29", "2026-12-07")
+    # 10-30, then November's 20 weekdays but 11-30 (in the weekly file), then 12-01 to 12-07
+    assert c["weekdays_by_kind"] == {"weekly": 5, "daily": 1, "monthly": 21}
+    assert c["weekdays_missing"] == []
+
+
+def test_the_members_a_monthly_file_must_give():
+    from plainpairs import remote_zip as rz
+
+    def m(i, name, size=10, is_dir=False):
+        return rz.Member(i, name, 0, size, size, 0, i * 100, i * 100 + 50, is_dir)
+
+    a, b = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+    members = [
+        m(1, "prescription/", is_dir=True),
+        m(2, f"prescription/20261127_{a}.zip"),
+        m(3, f"otc/20261127_{b}.zip"),
+        m(4, "other/mapping.zip"),
+        m(5, "readme.txt"),
+        m(6, f"prescription/20261128_{a.upper()}.zip", size=10**9),  # over the reader's limit
+    ]
+    assert [x.index for x in update.members_needed(members, {a})] == [2, 4]
+    assert [x.index for x in update.members_needed(members, set())] == [4]
+
+
+def test_the_set_ids_still_needed(tmp_path):
+    import pyarrow as pa
+
+    from plainpairs import structure
+
+    def index(folder, rows):
+        folder.mkdir()
+        pq.write_table(pa.Table.from_pylist(rows, structure.INDEX_SCHEMA), folder / "index.parquet")
+
+    index(tmp_path / "prev", [{"set_id": "a", "version": 1, "version_match": True}])
+    index(
+        tmp_path / "new",
+        [
+            {"set_id": "b", "version": 3, "version_match": True},
+            {"set_id": "c", "version": 1, "version_match": False},  # another version than wanted
+        ],
+    )
+    labels = [
+        {"set_id": "A", "version": 1},  # carried
+        {"set_id": "b", "version": 3},  # found in a weekly or daily file
+        {"set_id": "c", "version": 2},
+        {"set_id": "d", "version": 1},
+        {"set_id": "a2", "version": 1},
+    ]
+    got = update.needed_set_ids(tmp_path / "prev", [tmp_path / "new", tmp_path / "none"], labels)
+    assert got == {"c", "d", "a2"}
+
+
+class MonthlySources(FakeSources):
+    """DailyMed lists November's monthly file for the gap; its members are asked for."""
+
+    error = None
+
+    def dailymed_choice(self, after, until):
+        self.asked.append((after, until))
+        listed = [_month("dm_spl_monthly_update_nov2026.zip", "2026-11-01", "2026-11-30")]
+        chosen = update.choose(listed, after, until)
+        return update.UpdateChoice(chosen, update.coverage(listed, chosen, after, until))
+
+    def dailymed_members(self, choice, need):
+        self.need = need
+        if self.error:
+            raise self.error
+        return [], {"dm_spl_monthly_update_nov2026.zip": {"members": 0, "ranges": 0}}
+
+
+def test_an_update_asks_the_monthly_file_only_for_the_versions_still_needed(tmp_path):
+    root, prev, st, labels = _previous(tmp_path)
+    parts = records()
+    changed = copy.deepcopy(PLR_WITH_GUIDE)
+    changed["version"] = str(int(changed["version"]) + 1)
+    parts[0][0] = changed
+    write_export(root, "2026-11-27", parts)
+    src = MonthlySources(root, "2026-11-27", 2)
+    s = update.run(prev, st, tmp_path / "work", src)
+    assert s["status"] == "ready" and s["release_check"] == "passed"
+    assert s["dailymed_coverage"]["weekdays_by_kind"]["monthly"] == 10  # 11-16 to 11-27
+    assert s["dailymed_monthly"] == {
+        "dm_spl_monthly_update_nov2026.zip": {"members": 0, "ranges": 0}
+    }
+    unlisted = labels[-1]["set_id"].lower()  # not in the last build's structure
+    assert changed["set_id"].lower() in src.need and unlisted in src.need
+    carried = {r["set_id"].lower() for r in labels} - {changed["set_id"].lower(), unlisted}
+    assert carried and not carried & src.need
+
+
+def test_a_member_that_fails_its_check_stops_the_update(tmp_path):
+    from plainpairs import remote_zip as rz
+
+    root, prev, st, _labels = _previous(tmp_path)
+    write_export(root, "2026-11-27", records())
+    src = MonthlySources(root, "2026-11-27", 2)
+    src.error = rz.MemberCheckFailed(
+        "member 2 of 3 (prescription) could not be read whole (CRC-32)."
+    )
+    s = update.run(prev, st, tmp_path / "work", src)
+    assert s["status"] == "stopped" and s["stopped_because"] == "dailymed_member_check_failed"
+    assert "CRC-32" in s["dailymed_member_check"]
+    assert json.loads((tmp_path / "work" / "summary.json").read_text())["status"] == "stopped"
+    assert not (tmp_path / "work" / "tables").exists()  # nothing built, nothing dropped silently
+    src.error = rz.RemoteZipError("the file changed size since its directory was read.")
+    s = update.run(prev, st, tmp_path / "work2", src)
+    assert s["stopped_because"] == "dailymed_monthly_unreadable"
+
+
+def test_a_stop_names_the_last_versions_dailymed_days(tmp_path):
+    root, prev, st, _labels = _previous(tmp_path)
+    write_export(root, "2026-11-20", records())
+    src = FakeSources(root, "2026-11-20", 2)
+    src.files = []
+    s = update.run(prev, st, tmp_path / "work", src)
+    assert s["stopped_because"] == "dailymed_update_files_missing"
+    assert (
+        s["dailymed_full_release"] == "2026-11-13" and s["dailymed_updates_through"] == "2026-11-13"
+    )
+
+
+# --- the online sources, on an invented site (no network) -------------------------------------
+
+
+class Site:
+    """DailyMed's page and one monthly file, served from memory (ranges honored or not)."""
+
+    def __init__(self, page, files, honor=True):
+        from tests.test_remote_zip import RangeSession
+
+        self.page = page
+        self.files = {url: RangeSession(data, honor) for url, data in files.items()}
+
+    def request(self, method, url, headers, timeout, stream):
+        from plainpairs import spl_release
+        from tests.test_client import FakeResponse
+
+        if url == spl_release.PAGE_URL:
+            return FakeResponse(200, self.page.encode())
+        return self.files[url].request(method, url, headers, timeout, stream)
+
+
+def _online(tmp_path, data, honor=True):
+    from plainpairs import client as cl
+    from plainpairs import spl_release
+    from tests.test_client import Clock
+
+    name = "dm_spl_monthly_update_nov2026.zip"
+    page = "<html><body><ul>" + _item(name, "7", "1MB", "9" * 32) + "</ul></body></html>"
+    site = Site(page, {spl_release.FILE_HOST + name: data}, honor)
+    clock = Clock()
+    c = cl.PoliteClient(
+        log=cl.UsageLog(tmp_path / "usage_log.csv"),
+        budget=cl.Budget(max_calls=120, max_bytes=10**9),
+        session=site,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        clock=lambda: "2026-12-09T00:00:00.000Z",
+    )
+    return update.OnlineSources(
+        c, tmp_path / "bulk", tmp_path / "listed", tmp_path / "pages", tmp_path / "updates",
+        "2026-12-09", log=lambda s: None,
+    )  # fmt: skip
+
+
+def test_the_online_sources_read_a_monthly_files_members_by_ranges(tmp_path):
+    import zipfile
+
+    from tests.test_remote_zip import outer, sid
+
+    src = _online(tmp_path, outer())
+    choice = src.dailymed_choice("2026-11-26", "2026-11-27")
+    assert not choice.stop and choice.coverage["weekdays_by_kind"]["monthly"] == 1
+    assert len(choice.directories["dm_spl_monthly_update_nov2026.zip"].members) == 10
+    assert src.dailymed_download(choice) == []  # never downloaded whole
+    paths, counts = src.dailymed_members(choice, {sid(2), sid(5)})
+    got = counts["dm_spl_monthly_update_nov2026.zip"]
+    assert got["members"] == 4  # set 2's two members, set 5's, and the non-label zip
+    assert got["route"] == "members by byte ranges" and "not checked" in got["md5"]
+    assert got["label_members"] == 7 and got["ranges"] >= 1
+    with zipfile.ZipFile(paths[0]) as z:
+        assert len(z.namelist()) == 4 and z.testzip() is None
+    note = json.loads(paths[0].with_name(paths[0].name + ".json").read_text())
+    assert note["sha256"] == got["sha256"] and sid(2) not in json.dumps(note)
+    assert paths[0].parent.name == "2026-11-30"
+    # nothing needed (and no zip member that is not a label's): nothing read, no file written
+    src = _online(tmp_path / "none", outer(extra=False))
+    choice = src.dailymed_choice("2026-11-26", "2026-11-27")
+    calls = src.client.budget.calls
+    paths, counts = src.dailymed_members(choice, set())
+    assert paths == [] and counts["dm_spl_monthly_update_nov2026.zip"]["members"] == 0
+    assert src.client.budget.calls == calls
+
+
+def test_a_monthly_file_with_a_bad_member_stops_and_one_not_served_by_ranges_too(tmp_path):
+    import io
+    import zipfile
+
+    from plainpairs import remote_zip as rz
+    from tests.test_remote_zip import outer, sid
+
+    data = bytearray(outer())
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+        info = next(i for i in z.infolist() if sid(3) in i.filename)
+    data[info.header_offset + 30 + len(info.filename) + 40] ^= (
+        0xFF  # the directory still says otherwise
+    )
+    src = _online(tmp_path / "a", bytes(data))
+    choice = src.dailymed_choice("2026-11-26", "2026-11-27")
+    with pytest.raises(rz.MemberCheckFailed):
+        src.dailymed_members(choice, {sid(3)})
+    assert not list((tmp_path / "a" / "updates").glob("*/*.members-*.zip"))
+    src = _online(tmp_path / "b", outer(), honor=False)
+    choice = src.dailymed_choice("2026-11-26", "2026-11-27")
+    assert choice.stop == "dailymed_monthly_unreadable" and not choice.directories
