@@ -283,3 +283,73 @@ def test_download_cut_off_mid_stream_keeps_nothing(tmp_path):
     with pytest.raises(cl.SourceBlocked, match="cut off"):
         c.download(BASE + ".zip", tmp_path / "part.zip", max_bytes=1000)
     assert not (tmp_path / "part.zip").exists()
+
+
+# --- byte ranges ------------------------------------------------------------------------------
+
+FILE = "https://files.example.org/big.zip"
+
+
+def _ranged(body, first, total, status=206):
+    last = first + len(body) - 1
+    return FakeResponse(
+        status,
+        body,
+        {"Content-Range": f"bytes {first}-{last}/{total}", "Content-Length": str(len(body))},
+    )
+
+
+def test_a_byte_range_is_asked_for_read_and_logged(tmp_path):
+    c, session, _clock = make(tmp_path, [_ranged(b"abcd", 10, 100), _ranged(b"xyz", 97, 100)])
+    assert c.get_range(FILE, 10, 13, max_bytes=4) == (b"abcd", 100)
+    assert session.calls[0]["headers"]["Range"] == "bytes=10-13"
+    assert session.calls[0]["headers"]["Accept-Encoding"] == "identity"
+    assert c.get_range(FILE, suffix=3, max_bytes=3) == (b"xyz", 100)
+    assert session.calls[1]["headers"]["Range"] == "bytes=-3"
+    rows = log_rows(tmp_path)
+    assert [(r["status"], r["bytes"]) for r in rows] == [("206", "4"), ("206", "3")]
+    assert c.budget.calls == 2 and c.budget.nbytes == 7
+
+
+def test_a_suffix_longer_than_the_file_takes_the_whole_file(tmp_path):
+    c, _s, _c = make(tmp_path, [_ranged(b"tiny", 0, 4)])
+    assert c.get_range(FILE, suffix=100, max_bytes=100) == (b"tiny", 4)
+
+
+def test_a_server_that_ignores_ranges_is_never_read(tmp_path):
+    whole = FakeResponse(200, b"x" * 1000, {"Content-Length": "1000"})
+    c, _s, _c = make(tmp_path, [whole])
+    with pytest.raises(cl.RangeNotHonored, match="answered 200"):
+        c.get_range(FILE, 0, 9, max_bytes=10)
+    assert whole.closed and log_rows(tmp_path)[0]["bytes"] == "0"
+
+
+def test_another_range_than_the_one_asked_for_is_refused(tmp_path):
+    c, _s, _c = make(tmp_path, [_ranged(b"abcd", 0, 100)])
+    with pytest.raises(cl.RangeNotHonored, match="not the range"):
+        c.get_range(FILE, 10, 13, max_bytes=4)
+    c, _s, _c = make(tmp_path, [FakeResponse(206, b"abcd", {"Content-Range": "items 1-2"})])
+    with pytest.raises(cl.RangeNotHonored, match="Content-Range"):
+        c.get_range(FILE, 0, 3, max_bytes=4)
+
+
+def test_a_range_cut_short_or_refused_is_tried_again_then_read(tmp_path):
+    short = FakeResponse(206, b"ab", {"Content-Range": "bytes 0-3/100"})
+    c, session, clock = make(tmp_path, [short, FakeResponse(503), _ranged(b"abcd", 0, 100)])
+    assert c.get_range(FILE, 0, 3, max_bytes=4) == (b"abcd", 100)
+    assert len(session.calls) == 3 and len(clock.sleeps) >= 2
+
+
+def test_a_range_over_its_limit_or_blocked_stops(tmp_path):
+    c, _s, _c = make(tmp_path, [_ranged(b"abcdef", 0, 100)])
+    with pytest.raises(cl.ResponseTooLarge):
+        c.get_range(FILE, 0, 5, max_bytes=4)
+    c, _s, _c = make(tmp_path, [FakeResponse(403)])
+    with pytest.raises(cl.SourceBlocked):
+        c.get_range(FILE, 0, 5, max_bytes=6)
+    c, _s, _c = make(tmp_path, [FakeResponse(416)])
+    with pytest.raises(cl.SourceBlocked, match="416"):
+        c.get_range(FILE, 200, 205, max_bytes=6)
+    c, _s, _c = make(tmp_path, [FakeResponse(503)] * 5, max_retries=4)
+    with pytest.raises(cl.SourceBlocked, match="kept failing"):
+        c.get_range(FILE, 0, 5, max_bytes=6)
