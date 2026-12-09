@@ -7,6 +7,24 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The weekly update reads DailyMed's monthly update files. Early in each month DailyMed folds
+  the past month's weekly files into one monthly file (`dm_spl_monthly_update_nov2026.zip`,
+  2.41 GB). A weekday that no listed daily or weekly file covers is now covered by its month's
+  file, if one is listed. If no daily, weekly or monthly file covers it, the update still stops
+  before any download. The update reads the monthly file's zip directory with two byte-range
+  requests before any download. It then reads only the members of the set ids whose new
+  versions no weekly or daily file held, in at most 60 ranges. Each member is checked against
+  the directory's CRC-32 and size, and one that fails stops the update. The page's MD5 covers
+  the whole file only, so it cannot check a partial read, and the summary says so. The coverage
+  counts the weekdays covered by each kind of file, and the run's report names each monthly
+  file read. The update had stopped on 2026-12-07 because 2026-11-27 was in no file it could
+  read.
+- `PoliteClient.get_range`: one byte range of a file, or its last N bytes, as one logged call.
+  Only an HTTP 206 with the range asked for is read; a 200 (the whole file) or another range
+  stops before a byte is read.
+- `plainpairs.remote_zip`: a remote zip's directory read by ranges, how its members are named
+  (counts only), and chosen members fetched by ranges into a new zip that is written once and
+  read back.
 - `plainpairs sheet-agree FIRST KEY RECHECK KEY`: two passes of the hand sheet by one coder
   compared, the pairs matched through the two keys: agreement with a Wilson interval, Cohen's
   kappa and kappa with linear weights with bootstrap intervals (resampled within heading keys),
@@ -40,6 +58,8 @@ All notable changes to this project are recorded here. The format follows
   0.2.N (#K)" (`revision=`), since weekly versions are not tagged.
 
 ### Changed
+- A stopped update's summary names the last version's DailyMed days (its full release and the
+  day it was read through). The stop issue of 2026-12-07 said "None" for both.
 - `update` takes DailyMed's weekly file whenever it reaches into the span, and a daily file only
   for a day no chosen weekly file covers. A week that DailyMed lists both ways for a while (the
   new weekly file and the old daily files) is read once and never counts as missing; before,
