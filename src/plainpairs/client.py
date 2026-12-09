@@ -57,6 +57,21 @@ class CapReached(RuntimeError):
     """The next request would go over the call cap or the byte cap."""
 
 
+class RangeNotHonored(RuntimeError):
+    """The server answered a byte-range request with the whole file (HTTP 200) or with another
+    range than the one asked for. Nothing of the answer was read."""
+
+
+def _content_range(value: str) -> tuple[int, int, int] | None:
+    """``bytes FIRST-LAST/TOTAL`` as three numbers, or None if it is not in that form."""
+    unit, _, rest = value.partition(" ")
+    span, _, total = rest.partition("/")
+    first, _, last = span.partition("-")
+    if unit != "bytes" or not (first.isdigit() and last.isdigit() and total.isdigit()):
+        return None
+    return int(first), int(last), int(total)
+
+
 class ResponseTooLarge(RuntimeError):
     """An answer was larger than the per-response limit; reading stopped."""
 
@@ -294,6 +309,101 @@ class PoliteClient:
     def head(self, url: str) -> Response:
         """A HEAD request: the headers only, never the body."""
         return self.request("HEAD", url)
+
+    def get_range(
+        self, url: str, start: int = 0, end: int | None = None, *, suffix: int = 0, max_bytes: int
+    ) -> tuple[bytes, int]:
+        """One byte range of a file on the server, read into memory: bytes ``start`` to ``end``
+        (both counted from 0 and included; ``end=None`` to the file's end), or, with ``suffix``,
+        the file's last ``suffix`` bytes. Returns the bytes and the file's whole size.
+
+        Only an HTTP 206 whose ``Content-Range`` is the range asked for is read. A 200 (the
+        server ignores ranges and would send the whole file) or another range raises
+        :class:`RangeNotHonored` before a byte of the body is read. ``max_bytes`` is this
+        answer's own limit, given by the caller on purpose. Every attempt is one logged call
+        against the caps; 429, 5xx, a network error and an answer cut short are tried again
+        after a wait, and a 403 stops at once, as for any request.
+        """
+        spec = f"bytes=-{suffix}" if suffix else f"bytes={start}-{'' if end is None else end}"
+        last_status = 0
+        for attempt in range(self.max_retries + 1):
+            self.budget.check_call()
+            self._pace()
+            when = self.clock()
+            begin = self.monotonic()
+            status, body, headers, got = 0, b"", {}, None
+            failed = False
+            ask = self._headers("HEAD")  # identity: the bytes as stored, never re-encoded
+            ask["Range"] = spec
+            try:
+                resp = self.session.request(
+                    "GET", url, headers=ask, timeout=self.timeout, stream=True
+                )
+            except (requests.ConnectionError, requests.Timeout):
+                resp = None
+            try:
+                if resp is None:
+                    failed = True
+                else:
+                    status, headers = resp.status_code, dict(resp.headers)
+                    if status == 206:
+                        got = _content_range(headers.get("Content-Range", ""))
+                        if got is None:
+                            raise RangeNotHonored(
+                                f"{url} answered 206 without a readable Content-Range; nothing "
+                                "was read."
+                            )
+                        first, last, total = got
+                        if suffix:
+                            ok = first == max(total - suffix, 0) and last == total - 1
+                        else:
+                            want_last = total - 1 if end is None else min(end, total - 1)
+                            ok = first == start and last == want_last
+                        if not ok:
+                            raise RangeNotHonored(
+                                f"{url} answered bytes {first}-{last} of {total:,}, not the range "
+                                f"asked for ({spec}); nothing was read."
+                            )
+                        limit = min(max_bytes, self.budget.bytes_left)
+                        try:
+                            body = self._read(resp, limit)
+                        except requests.RequestException:
+                            failed = True
+                        if not failed and len(body) != last - first + 1:
+                            failed = True  # the answer ended early without an error
+            except ResponseTooLarge as exc:
+                self._finish(when, "GET", url, status, exc.nbytes, begin)
+                raise ResponseTooLarge(f"{url}: {exc} Nothing was kept.", exc.nbytes) from exc
+            except RangeNotHonored:
+                self._finish(when, "GET", url, status, 0, begin)
+                raise
+            finally:
+                if resp is not None:
+                    resp.close()
+            self._finish(when, "GET", url, status, len(body), begin)
+            if status == 403:
+                raise SourceBlocked(403, f"{url} answered 403 (blocked). Stop using this source.")
+            if status == 200:
+                raise RangeNotHonored(
+                    f"{url} answered 200 (the whole file) to a range request ({spec}); nothing "
+                    "was read."
+                )
+            if failed or status == 429 or status >= 500:
+                last_status = status
+                if attempt < self.max_retries:
+                    self.sleep(self._delay(headers, attempt))
+                    continue
+                break
+            if status != 206:
+                raise SourceBlocked(
+                    status, f"{url} answered HTTP {status} to {spec}; stop and look."
+                )
+            assert got is not None
+            return body, got[2]
+        what = "a network error" if last_status == 0 else f"HTTP {last_status}"
+        raise SourceBlocked(
+            last_status, f"{url} kept failing ({what}) after {self.max_retries + 1} tries."
+        )
 
     def download(self, url: str, dest: Path | str, max_bytes: int) -> tuple[str, int]:
         """Stream one file to ``dest`` (written once, flushed, checked on disk).

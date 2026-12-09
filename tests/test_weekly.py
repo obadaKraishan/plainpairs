@@ -67,6 +67,52 @@ def test_the_report_holds_counts_only():
     )
 
 
+def test_the_report_names_a_monthly_file_and_the_days_by_kind():
+    s = dict(SUMMARY)
+    s["dailymed_coverage"] = {
+        "after": "2026-11-26",
+        "until": "2026-12-09",
+        "weekdays": 9,
+        "weekdays_covered": 8,
+        "weekdays_by_kind": {"weekly": 5, "daily": 2, "monthly": 1},
+        "weekdays_missing": [],
+        "weekdays_without_file": ["2026-12-09"],
+        "files": [
+            {"name": "m", "kind": "monthly", "labels": 5993},
+            {"name": "w", "kind": "weekly", "labels": 1158},
+            {"name": "d1", "kind": "daily", "labels": 570},
+            {"name": "d2", "kind": "daily", "labels": 315},
+        ],
+    }
+    s["dailymed_monthly"] = {
+        "dm_spl_monthly_update_nov2026.zip": {
+            "listed_size": "2.41GB",
+            "size_bytes": 2588618165,
+            "entries": 6001,
+            "label_members": 5993,
+            "members": 185,
+            "ranges": 60,
+            "bytes_fetched": 130214132,
+        }
+    }
+    text = weekly.report(s, version="0.2.2", previous="0.2.1", delivery=True)
+    assert "files: 1 weekly, 2 daily, 1 monthly" in text
+    assert "covered 8 (5 by weekly files, 2 by daily files, 1 by monthly files)" in text
+    assert "dm_spl_monthly_update_nov2026.zip (2.41GB, 2,588,618,165 bytes)" in text
+    assert "185 members read for the versions still needed, in 60 byte ranges" in text
+    assert "MD5 covers the whole file only, so it was not checked" in text
+    failed = weekly.report(
+        {
+            "status": "stopped",
+            "stopped_because": "dailymed_member_check_failed",
+            "dailymed_member_check": "member 3 of 9 (prescription) could not be read whole",
+        }
+    )
+    assert "dailymed member check failed" in failed and "member 3 of 9" in failed
+    error = weekly.report({"status": "stopped", "dailymed_monthly_error": "the file changed size"})
+    assert "the monthly file was not read: the file changed size" in error
+
+
 def test_the_usage_log_is_counted_since_the_run_started(tmp_path):
     log = tmp_path / "usage_log.csv"
     log.write_text(

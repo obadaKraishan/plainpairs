@@ -5,16 +5,21 @@
 1. reads openFDA's ``download.json``; if it lists no export newer than the last build's, it
    stops with ``status = no_new_export`` (nothing is downloaded);
 2. reads DailyMed's download page and chooses the update files for the days after the last
-   DailyMed release up to the new export date: the daily files of the current week and the
-   weekly file of each week before it (:func:`choose`). If a weekday of that span is no longer
-   covered by any listed file (:func:`coverage`), it stops with ``status = stopped`` before
-   anything is downloaded;
+   DailyMed release up to the new export date: the daily files of the current week, the
+   weekly file of each week before it, and, for days whose weekly file DailyMed has folded
+   into a monthly file, that monthly file (:func:`choose`). If a weekday of that span is no
+   longer covered by any listed file (:func:`coverage`), or a chosen monthly file's zip
+   directory cannot be read by byte ranges (:mod:`plainpairs.remote_zip`), it stops with
+   ``status = stopped`` before anything is downloaded;
 3. downloads the new export's label parts, the NDC directory and DailyMed's label list
-   (:mod:`plainpairs.bulk`, :mod:`plainpairs.listed`), and the chosen update files (each
-   checked against the page's MD5);
+   (:mod:`plainpairs.bulk`, :mod:`plainpairs.listed`), and the chosen daily and weekly files
+   (each checked against the page's MD5);
 4. builds the tables once without structure, then carries the structure of every label whose
    set id and version did not change forward from the last build, and reads the new versions
-   from the update files (:mod:`plainpairs.structure`);
+   from the update files (:mod:`plainpairs.structure`). From a monthly file it reads only the
+   members of the set ids whose versions are still to be found (:func:`needed_set_ids`), by
+   byte ranges, each checked against the zip directory's CRC-32 and size; a member that fails
+   stops the update;
 5. builds again with the structure (the two configurations) and the hand sheet's rule status
    carried from the last build; copies the NCI tables (read on their own three-month schedule)
    and records their SHA-256;
@@ -27,12 +32,13 @@ Every source is reached through a :class:`Sources` object, so tests run on inven
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import shutil
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -48,18 +54,31 @@ from plainpairs import (
     listed,
     pages,
     release,
+    remote_zip,
     spl_release,
     structure,
     tables,
 )
+from plainpairs.client import RangeNotHonored
 
-#: A daily file (``dm_spl_daily_update_MMDDYYYY.zip``) or a weekly one
-#: (``dm_spl_weekly_update_MMDDYY_MMDDYY.zip``, Monday to Friday, two-digit years), with the
-#: page's label count, size and MD5.
+#: A daily file (``dm_spl_daily_update_MMDDYYYY.zip``), a weekly one
+#: (``dm_spl_weekly_update_MMDDYY_MMDDYY.zip``, Monday to Friday, two-digit years) or a monthly
+#: one (``dm_spl_monthly_update_novYYYY.zip``), with the page's label count, size and MD5.
 _UPDATE = re.compile(
-    r"(dm_spl_(daily|weekly)_update_(\d{6}|\d{8})(?:_(\d{6}))?\.zip)\s*\[\s*HTTPS\s*/\s*FTP\s*\]"
+    r"(dm_spl_(daily|weekly|monthly)_update_(\d{6}|\d{8}|[a-z]{3}\d{4})(?:_(\d{6}))?\.zip)"
+    r"\s*\[\s*HTTPS\s*/\s*FTP\s*\]"
     r"\s*Number of labels:\s*([\d,]+)\s*File size:\s*([\d.]+)\s*(GB|MB|KB)\s*"
     r"MD5 checksum:\s*([0-9a-fA-F]{32})"
+)
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+#: The most byte ranges a monthly file's members are read in, and the calls kept back from the
+#: call cap for retries (the update's cap is 120 calls; about 25 go to the other files).
+MAX_MONTHLY_RANGES = 60
+CALLS_KEPT_BACK = 20
+#: What a summary says of a monthly file's MD5 when only some members were read.
+MD5_NOT_CHECKED = (
+    "not checked: the page's MD5 covers the whole file, and only some members were read; each "
+    "member read was checked against the zip directory's CRC-32 and size"
 )
 
 
@@ -71,8 +90,8 @@ class UpdateFile:
     labels: int
     size_text: str
     md5: str
-    start: str = ""  # ISO date of its first day (a weekly file); "" for a daily file
-    kind: str = "daily"  # "daily" or "weekly"
+    start: str = ""  # ISO date of its first day (a weekly or monthly file); "" for a daily file
+    kind: str = "daily"  # "daily", "weekly" or "monthly"
 
     @property
     def first_day(self) -> str:
@@ -104,9 +123,18 @@ def _iso(token: str) -> str:
     return f"{yy if len(yy) == 4 else '20' + yy}-{mm}-{dd}"
 
 
+def _month(token: str) -> tuple[str, str] | None:
+    """``novYYYY`` (DailyMed's monthly names) as the month's first and last ISO dates."""
+    if token[:3] not in _MONTHS:
+        return None
+    year, month = int(token[3:]), _MONTHS.index(token[:3]) + 1
+    last = calendar.monthrange(year, month)[1]
+    return f"{year:04d}-{month:02d}-01", f"{year:04d}-{month:02d}-{last:02d}"
+
+
 def daily_updates(markup: str) -> list[UpdateFile]:
-    """The daily and weekly update files DailyMed's download page lists, oldest first (a file
-    the page names but links nowhere on its file host is left out)."""
+    """The daily, weekly and monthly update files DailyMed's download page lists, oldest first
+    (a file the page names but links nowhere on its file host is left out)."""
     plain = pages.html_to_text(markup)
     out = {}
     for m in _UPDATE.finditer(plain):
@@ -114,38 +142,68 @@ def daily_updates(markup: str) -> list[UpdateFile]:
         url = spl_release.FILE_HOST + name
         if f'href="{url}"' not in markup:
             continue
-        if (kind == "weekly") != (last is not None):
+        if kind == "monthly":
+            span = _month(first) if last is None and not first.isdigit() else None
+            if span is None:
+                continue
+            start, end = span
+        elif (kind == "weekly") != (last is not None) or not first.isdigit():
             continue
-        start, end = (_iso(first), _iso(last)) if last else ("", _iso(first))
+        else:
+            start, end = (_iso(first), _iso(last)) if last else ("", _iso(first))
         out[name] = UpdateFile(
             name, url, end, int(n.replace(",", "")), size + unit, md5.lower(), start, kind
         )
     return sorted(out.values(), key=lambda u: (u.first_day, u.day))
 
 
+def _span(after: str, until: str) -> list[str]:
+    """The weekdays after ``after`` up to ``until``."""
+    return [d for d in _dates(after, until)[1:] if _weekday(d)] if after < until else []
+
+
 def choose(files: list[UpdateFile], after: str, until: str) -> list[UpdateFile]:
     """The files for the days after ``after`` up to ``until`` (ISO dates): every weekly file that
     reaches into that span, then a daily file for each day of the span that no chosen weekly
-    file covers. A weekly file holds its whole week, so when DailyMed lists a week both ways (a
-    new weekly file while the week's daily files are still listed) the week is read once, from
-    the weekly file, and none of its days is left uncovered."""
+    file covers, then a monthly file for any weekday of the span that neither covers and that
+    its month holds. A weekly file holds its whole week, so when DailyMed lists a week both
+    ways (a new weekly file while the week's daily files are still listed) the week is read
+    once, from the weekly file, and none of its days is left uncovered. A monthly file is taken
+    only for the days whose weekly files DailyMed no longer lists (it folds a month's weekly
+    files into one monthly file early in the next month): while the weekly files are listed,
+    they are read and the monthly file is not."""
     weekly = [f for f in files if f.kind == "weekly" and f.day > after and f.first_day <= until]
     by_week = {d for f in weekly for d in f.days}
     daily = [
         f for f in files if f.kind == "daily" and after < f.day <= until and f.day not in by_week
     ]
-    return sorted(weekly + daily, key=lambda u: (u.first_day, u.day))
+    covered = by_week | {f.day for f in daily}
+    open_days = [d for d in _span(after, until) if d not in covered]
+    monthly = [
+        f
+        for f in files
+        if f.kind == "monthly" and any(f.first_day <= d <= f.day for d in open_days)
+    ]
+    return sorted(weekly + daily + monthly, key=lambda u: (u.first_day, u.day))
 
 
 def coverage(files: list[UpdateFile], chosen: list[UpdateFile], after: str, until: str) -> dict:
     """Which weekdays after ``after`` up to ``until`` the chosen files cover (dates only).
 
-    DailyMed lists one file per working day for the current week and one file per week before
-    it. A weekday no chosen file covers is ``missing`` when it falls before the days the page
-    lists day by day (its weekly file is no longer listed: the update must stop), and
+    DailyMed lists one file per working day for the current week, one file per week before it
+    in the current month (and the week that runs into it), and one file per month before that.
+    A weekday no chosen file covers is ``missing`` when it falls before the days the page lists
+    day by day (no daily, weekly or monthly file holds it any more: the update must stop), and
     ``without_file`` when it falls among them (DailyMed published nothing that day, such as a
-    holiday, or the day has not been published yet)."""
-    covered = {d for f in chosen for d in f.days}
+    holiday, or the day has not been published yet). ``weekdays_by_kind`` counts the covered
+    weekdays by the kind of file that covers them (weekly first, then daily, then monthly)."""
+    kind_of: dict[str, str] = {}
+    for kind in ("weekly", "daily", "monthly"):
+        for f in chosen:
+            if f.kind == kind:
+                for d in f.days:
+                    kind_of.setdefault(d, kind)
+    covered = set(kind_of)
     weeks = [f.day for f in files if f.kind == "weekly"]
     dailies = [f.day for f in files if f.kind == "daily"]
     if weeks:
@@ -154,26 +212,62 @@ def coverage(files: list[UpdateFile], chosen: list[UpdateFile], after: str, unti
         by_day = min(dailies)
     else:
         by_day = None
-    gap = [d for d in _dates(after, until)[1:] if _weekday(d)] if after < until else []
+    gap = _span(after, until)
     open_days = [d for d in gap if d not in covered]
     missing = [d for d in open_days if by_day is None or d < by_day]
+    by_kind = Counter(kind_of[d] for d in gap if d in kind_of)
     return {
         "after": after,
         "until": until,
         "weekdays": len(gap),
         "weekdays_covered": len(gap) - len(open_days),
+        "weekdays_by_kind": {k: by_kind.get(k, 0) for k in ("weekly", "daily", "monthly")},
         "weekdays_missing": missing,
         "weekdays_without_file": [d for d in open_days if d not in missing],
         "files": [{"name": f.name, "kind": f.kind, "labels": f.labels} for f in chosen],
     }
 
 
+def members_needed(members: list[remote_zip.Member], need: set[str]) -> list[remote_zip.Member]:
+    """The members of a monthly file the update reads: every label member whose set id is in
+    ``need``, and any other zip member (its name says nothing of what it holds, and reading the
+    whole file would open it too). A member over the size the reader accepts is left out, as the
+    reader would skip it."""
+    out = []
+    for m in members:
+        if m.is_dir or m.file_size > spl_release.MAX_INNER_BYTES:
+            continue
+        if (m.set_id in need) if m.set_id else m.name.lower().endswith(".zip"):
+            out.append(m)
+    return out
+
+
+def needed_set_ids(
+    prev_structure: Path, new_dirs: list[Path], labels: list[dict[str, Any]]
+) -> set[str]:
+    """The set ids (lower case) of the labels whose set id and version neither the last build's
+    structure nor the update files read so far hold: the versions still to be found."""
+    have: set[tuple[str, Any]] = set()
+    for d in [Path(prev_structure), *new_dirs]:
+        path = Path(d) / "index.parquet"
+        if not path.exists():
+            continue
+        for r in pq.read_table(path, columns=["set_id", "version", "version_match"]).to_pylist():
+            if r["set_id"] and r["version_match"]:
+                have.add((r["set_id"].lower(), r["version"]))
+    return {r["set_id"].lower() for r in labels if (r["set_id"].lower(), r["version"]) not in have}
+
+
 @dataclass(frozen=True)
 class UpdateChoice:
-    """DailyMed's update files chosen for one update, and the days they cover."""
+    """DailyMed's update files chosen for one update, and the days they cover; for each chosen
+    monthly file, its zip directory (read by ranges); and, if one could not be read, why the
+    update must stop before downloading anything."""
 
     files: list[UpdateFile]
     coverage: dict
+    directories: dict[str, remote_zip.RemoteZip] = field(default_factory=dict)
+    stop: str = ""
 
 
 class Sources(Protocol):
@@ -186,6 +280,10 @@ class Sources(Protocol):
     def dailymed_choice(self, after: str, until: str) -> UpdateChoice: ...
 
     def dailymed_download(self, choice: UpdateChoice) -> list[Path]: ...
+
+    def dailymed_members(
+        self, choice: UpdateChoice, need: set[str]
+    ) -> tuple[list[Path], dict[str, Any]]: ...
 
 
 @dataclass
@@ -220,11 +318,33 @@ class OnlineSources:
         saved = pages.fetch_page(self.client, spl_release.PAGE_URL, self.pages_root, self.day)
         listed_files = daily_updates(saved.path.read_text(encoding="utf-8", errors="replace"))
         files = choose(listed_files, after, until)
-        return UpdateChoice(files, coverage(listed_files, files, after, until))
+        cov = coverage(listed_files, files, after, until)
+        directories: dict[str, remote_zip.RemoteZip] = {}
+        if cov["weekdays_missing"]:
+            return UpdateChoice(files, cov)
+        for f in files:
+            if f.kind != "monthly":
+                continue
+            # Read before any large download: a monthly file that cannot be read by ranges
+            # stops the update while nothing has been fetched.
+            try:
+                directories[f.name] = remote_zip.read_directory(self.client, f.url)
+            except (remote_zip.RemoteZipError, RangeNotHonored) as exc:
+                self.log(f"DailyMed monthly file {f.name}: its zip directory was not read ({exc})")
+                return UpdateChoice(files, cov, directories, "dailymed_monthly_unreadable")
+            self.log(
+                f"DailyMed monthly file {f.name} ({f.size_text}): zip directory read by byte "
+                f"ranges, {len(directories[f.name].members):,} entries"
+            )
+        return UpdateChoice(files, cov, directories)
 
     def dailymed_download(self, choice: UpdateChoice) -> list[Path]:
+        """The chosen daily and weekly files, whole and checked against the page's MD5 (a
+        monthly file is read member by member, in :meth:`dailymed_members`)."""
         out = []
         for f in choice.files:
+            if f.kind == "monthly":
+                continue
             dest = Path(self.updates_root) / f.day / f.name
             if not dest.exists():
                 self.log(f"DailyMed {f.kind} update to {f.day}: {f.name} ({f.size_text})")
@@ -233,6 +353,55 @@ class OnlineSources:
                 )
             out.append(dest)
         return out
+
+    def dailymed_members(
+        self, choice: UpdateChoice, need: set[str]
+    ) -> tuple[list[Path], dict[str, Any]]:
+        """For each chosen monthly file, the members :func:`members_needed` picks, read by byte
+        ranges into a new zip next to the update files (each member checked against the zip
+        directory's CRC-32 and size), with a JSON note of counts beside it. Returns the new zips
+        (none for a file with no member needed) and the counts by file."""
+        paths: list[Path] = []
+        counts: dict[str, Any] = {}
+        for f in choice.files:
+            if f.kind != "monthly":
+                continue
+            rz = choice.directories[f.name]
+            wanted = members_needed(rz.members, need)
+            budget = self.client.budget
+            max_ranges = max(
+                1, min(MAX_MONTHLY_RANGES, budget.max_calls - budget.calls - CALLS_KEPT_BACK)
+            )
+            self.log(
+                f"DailyMed monthly file {f.name}: {len(wanted):,} members needed; reading them "
+                f"in at most {max_ranges} byte ranges"
+            )
+            stem = f.name.removesuffix(".zip")
+            dest = Path(self.updates_root) / f.day / f"{stem}.members-{self.day}.zip"
+            got: dict[str, Any] = {"members": 0, "ranges": 0, "bytes_fetched": 0}
+            if wanted:
+                got = remote_zip.fetch_members(self.client, rz, wanted, dest, max_ranges)
+                paths.append(dest)
+            counts[f.name] = {
+                "route": "members by byte ranges",
+                "listed_size": f.size_text,
+                "listed_labels": f.labels,
+                "size_bytes": rz.size,
+                "directory_bytes": rz.directory_bytes,
+                "directory_calls": rz.calls,
+                "set_ids_needed": len(need),
+                "members_needed": len(wanted),
+                **{k: got[k] for k in ("members", "ranges", "bytes_fetched")},
+                "member_bytes": got.get("member_bytes", 0),
+                "sha256": got.get("sha256"),
+                "checks": "CRC-32 and size of every member read, from the zip directory",
+                "md5": MD5_NOT_CHECKED,
+                **remote_zip.name_counts(rz.members),
+            }
+            if wanted:
+                note = dest.with_name(dest.name + ".json")
+                durable.write_once(note, json.dumps(counts[f.name], indent=1).encode("utf-8"))
+        return paths, counts
 
 
 def previous_from_pack(pack_dir: Path, out_dir: Path) -> tuple[Path, Path]:
@@ -310,23 +479,20 @@ def previous_from_pack(pack_dir: Path, out_dir: Path) -> tuple[Path, Path]:
 
 
 def _carry_structure(
-    prev: Path, new: Path, labels: list[dict[str, Any]], out: Path, release_date: str
+    prev: Path, new: Path | list[Path], labels: list[dict[str, Any]], out: Path, release_date: str
 ) -> dict[str, int]:
     """One structure folder: the last build's rows for labels whose set id and version did not
-    change, and the new rows read from the update files (``new``)."""
+    change, and the new rows read from the update files (``new``: one folder or several)."""
     keep = {(r["set_id"].lower(), r["version"]) for r in labels}
     pi = pq.read_table(Path(prev) / "index.parquet").to_pylist()
     ps = pq.read_table(Path(prev) / "structure.parquet").to_pylist()
-    ni = (
-        pq.read_table(Path(new) / "index.parquet").to_pylist()
-        if (Path(new) / "index.parquet").exists()
-        else []
-    )
-    ns = (
-        pq.read_table(Path(new) / "structure.parquet").to_pylist()
-        if (Path(new) / "structure.parquet").exists()
-        else []
-    )
+    ni: list[dict[str, Any]] = []
+    ns: list[dict[str, Any]] = []
+    for d in [new] if isinstance(new, Path) else new:
+        if (Path(d) / "index.parquet").exists():
+            ni += pq.read_table(Path(d) / "index.parquet").to_pylist()
+        if (Path(d) / "structure.parquet").exists():
+            ns += pq.read_table(Path(d) / "structure.parquet").to_pylist()
     fresh = {(r["set_id"], r["version"]) for r in ns}
     rows = [
         r
@@ -352,6 +518,14 @@ def _carry_structure(
         json.dumps({"release_date": release_date}), encoding="utf-8"
     )
     return {"structure_rows_carried": len(rows) - len(ns), "structure_rows_new": len(ns)}
+
+
+def _stop(work: Path, summary: dict[str, Any], because: str) -> dict[str, Any]:
+    """End the update with ``status = stopped``: the summary is written, nothing is built."""
+    summary["status"] = "stopped"
+    summary["stopped_because"] = because
+    (work / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    return summary
 
 
 def run(
@@ -386,14 +560,14 @@ def run(
         (work / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
         return summary
     choice = sources.dailymed_choice(prev_release, new_export)
+    summary["dailymed_full_release"] = prev_full
+    summary["dailymed_updates_through"] = prev_release  # until new files are read
     summary["dailymed_coverage"] = choice.coverage
-    if choice.coverage["weekdays_missing"]:
-        # Checked before any download: no update file is listed any more for these weekdays,
-        # so their new label versions could not be read and would fall to `unlisted` silently.
-        summary["status"] = "stopped"
-        summary["stopped_because"] = "dailymed_update_files_missing"
-        (work / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
-        return summary
+    if choice.coverage["weekdays_missing"] or choice.stop:
+        # Checked before any download: no update file is listed any more for these weekdays
+        # (or a monthly file that holds them cannot be read), so their new label versions could
+        # not be read and would fall to `unlisted` silently.
+        return _stop(work, summary, choice.stop or "dailymed_update_files_missing")
     parts = sources.label_parts(listing)
     ndc, dm = sources.listings(listing)
     updates = sources.dailymed_download(choice)
@@ -416,6 +590,24 @@ def run(
     fresh = work / "structure-new"
     if updates:
         structure.build(updates, new_export, first, fresh, workers=1, log=lambda s: None)
+    new_dirs = [fresh]
+    if any(f.kind == "monthly" for f in choice.files):
+        # Only the versions no weekly or daily file held are looked for in the monthly file:
+        # every member of a set id still needed is read, so each label ends as a whole read of
+        # the monthly file would leave it (its configuration rests on its own set id's rows).
+        need = needed_set_ids(Path(prev_structure), [fresh], labels_new)
+        try:
+            got, summary["dailymed_monthly"] = sources.dailymed_members(choice, need)
+        except remote_zip.MemberCheckFailed as exc:
+            summary["dailymed_member_check"] = str(exc)
+            return _stop(work, summary, "dailymed_member_check_failed")
+        except (remote_zip.RemoteZipError, RangeNotHonored) as exc:
+            summary["dailymed_monthly_error"] = str(exc)
+            return _stop(work, summary, "dailymed_monthly_unreadable")
+        if got:
+            monthly_dir = work / "structure-monthly"
+            structure.build(got, new_export, first, monthly_dir, workers=1, log=lambda s: None)
+            new_dirs.append(monthly_dir)
     merged = work / "structure"
     # Read through the last day the chosen files cover (never the export day itself when it has no
     # file yet): the next update starts after that day, so a file DailyMed posts later is read.
@@ -423,7 +615,7 @@ def run(
     through = max(through, prev_release)
     summary["dailymed_full_release"] = prev_full
     summary["dailymed_updates_through"] = through
-    summary.update(_carry_structure(Path(prev_structure), fresh, labels_new, merged, through))
+    summary.update(_carry_structure(Path(prev_structure), new_dirs, labels_new, merged, through))
     final = work / "tables"
     tables.Builder(
         parts, final, new_export, log=lambda s: None, workers=workers, listings=listings,
