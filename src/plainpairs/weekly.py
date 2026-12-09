@@ -99,15 +99,36 @@ def report(
     cov = s.get("dailymed_coverage")
     if cov:
         kinds = Counter(f.get("kind") for f in cov.get("files", []))
+        by = cov.get("weekdays_by_kind")
         lines.append(
             f"- DailyMed: full release {s.get('dailymed_full_release')}, read through "
             f"{s.get('dailymed_updates_through')}; files: {kinds.get('weekly', 0)} weekly, "
-            f"{kinds.get('daily', 0)} daily; weekdays after {cov.get('after')} through "
-            f"{cov.get('until')}: "
-            f"{cov.get('weekdays', 0)}, covered {cov.get('weekdays_covered', 0)}, missing "
-            f"{', '.join(cov.get('weekdays_missing') or []) or 'none'}, without a file "
-            f"{', '.join(cov.get('weekdays_without_file') or []) or 'none'}"
+            f"{kinds.get('daily', 0)} daily, {kinds.get('monthly', 0)} monthly; weekdays after "
+            f"{cov.get('after')} through {cov.get('until')}: "
+            f"{cov.get('weekdays', 0)}, covered {cov.get('weekdays_covered', 0)}"
+            + (
+                f" ({by.get('weekly', 0)} by weekly files, {by.get('daily', 0)} by daily files, "
+                f"{by.get('monthly', 0)} by monthly files)"
+                if by
+                else ""
+            )
+            + f", missing {', '.join(cov.get('weekdays_missing') or []) or 'none'}, without a "
+            f"file {', '.join(cov.get('weekdays_without_file') or []) or 'none'}"
         )
+    for name, m in sorted((s.get("dailymed_monthly") or {}).items()):
+        lines.append(
+            f"- DailyMed monthly file {name} ({m.get('listed_size')}, "
+            f"{m.get('size_bytes', 0):,} bytes): its zip directory read by byte ranges "
+            f"({m.get('entries', 0):,} entries, {m.get('label_members', 0):,} label members, "
+            f"each named by its set id); {m.get('members', 0):,} members read for the versions "
+            f"still needed, in {m.get('ranges', 0)} byte ranges ({m.get('bytes_fetched', 0):,} "
+            "bytes), each checked against the directory's CRC-32 and size; the page's MD5 "
+            "covers the whole file only, so it was not checked"
+        )
+    if s.get("dailymed_member_check"):
+        lines.append(f"- the monthly file's member check: {s['dailymed_member_check']}")
+    if s.get("dailymed_monthly_error"):
+        lines.append(f"- the monthly file was not read: {s['dailymed_monthly_error']}")
     ch = s.get("changes")
     if ch is not None:
         lines.append(
