@@ -35,7 +35,9 @@ and delivered from the maintainer's Mac; the workflow builds 0.2.1 and every ver
    before the days the page lists one by one means its weekly file is no longer listed; the
    update then stops before anything is downloaded (`status = stopped`,
    `dailymed_update_files_missing`). A weekday without a file among the daily ones (a holiday,
-   or the export day itself) is counted and allowed. A label changed since the last run is read from the update
+   or the export day itself) is counted and allowed. **At a month's end** DailyMed folds the
+   past month's weekly files into one monthly file, so a day whose weekly file is gone is read
+   from its month's file (see "A month's end" below). A label changed since the last run is read from the update
    that holds its new version; an unchanged label keeps the structure of the last build. The
    zip file metadata (7.65 MB) is read again for the "served" flag. About 0.7 GB a week, read
    in place like the full release (the first run, on 2026-11-27, read one daily file of
@@ -157,6 +159,60 @@ by hand, about monthly.
 its secret. Every action is pinned to a full commit SHA. Nothing is uploaded as an artifact.
 Logs, the job summary, the issue and the pull request's description hold no label or summary
 text. The workflow uses no model and no paid service.
+
+## A month's end
+DailyMed's page lists daily files for the current week, weekly files (Monday to Friday) for the
+weeks before it, and monthly files (`dm_spl_monthly_update_nov2026.zip`) for past months. Early
+in a month the past month's weekly files leave the page, folded into its monthly file. The week
+that runs from one month into the next (11/30 to 12/04 in 2026) stays a weekly file. On
+2026-12-07 the page held the monthly files of May to November 2026, one weekly file and the
+week's daily files. The last version had read DailyMed through 2026-11-26, so 2026-11-27 was in
+no daily or weekly file. The update stopped twice that day (runs 47827583572 and 47916878594),
+after two calls each, before any download, as designed.
+
+What the update does since then:
+
+- **Which file.** A monthly file is chosen only for a weekday of the span that no listed weekly
+  or daily file covers and that its month holds. While a month's weekly files are still listed
+  beside its monthly file, they are read and the monthly file is not. A weekday that no daily,
+  weekly or monthly file covers still stops the update before any download.
+- **What is read.** A monthly file is two to three GB (2.41 GB for November 2026), and the
+  update needs only a few of its labels, so it is never downloaded whole:
+  - Before any download, the update reads the file's zip directory with two byte-range
+    requests: the file's last 128 KiB and the rest of the directory (`plainpairs.remote_zip`).
+    A file that does not answer ranges, or whose directory cannot be read, stops the update
+    there.
+  - After the first build, and after the weekly and daily files have been read, it reads only
+    the members of the set ids whose versions are still to be found. These are the labels whose
+    set id and version neither the last version's structure nor those files hold. It reads them
+    in at most 60 ranges, joining the closest first, within what is left of the call and byte
+    caps.
+  - Every member of such a set id is read. A label's configuration rests only on its own set
+    id's rows, so each label ends as a whole read of the file would leave it.
+- **How it is checked.** Each member read is checked against the zip directory's CRC-32 and
+  size, and a member that fails stops the update (`dailymed_member_check_failed`). The page's
+  MD5 covers the whole file, so it cannot check a partial read; the summary and the report say
+  so. The members read are written once to a new zip next to the update files, read back, and
+  given a note of counts and their SHA-256.
+- **How members are named.** November 2026's file held 6,001 entries (read on 2026-12-09):
+  - 5,993 label members, the number the page lists, each named `<kind>/<YYYYMMDD>_<set id>.zip`
+    with each set id once, and stored;
+  - 6 folders and 2 text files.
+
+  The date in a member's name is not always the day DailyMed published the label (the weekly
+  file of 11/16 to 11/20 holds names dated 11/14 to 11/19), so members are chosen by set id,
+  never by date.
+
+The first run across a month's end (run 48353811394, started by hand on 2026-12-09) built
+version 0.2.2 from openFDA's export of 2026-12-09 and DailyMed through 2026-12-08:
+- **Coverage.** 9 weekdays after 2026-11-26: 5 covered by a weekly file, 2 by daily files and 1
+  (2026-11-27) by November's monthly file; 2026-12-09 had no file yet.
+- **What it read of the monthly file.** 15,498 set ids had versions that neither the last
+  version nor the weekly and daily files held. 168 of them had a member in the monthly file.
+  Their 168 members (79.9 MB) were read in 60 ranges, 99.3 MB in all, about 4% of the file's
+  2.59 GB, and every one passed its check.
+- **The run.** 83 requests, 62 of them ranges, and 2.95 GB read. The update took 3,409 seconds
+  and the whole run 66 minutes. The runner's free space did not fall below 82 GB.
 
 ## Text from NCI's cancer information summaries (configuration `nci`)
 NCI updates its summaries one at a time, each with its own "Updated" date, and its sitemap's

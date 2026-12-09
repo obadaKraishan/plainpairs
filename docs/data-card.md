@@ -1,10 +1,11 @@
 # PlainPairs data card
 
-Version 0.2.1, the first version the weekly workflow built, is the newest on Hugging Face
-(`obadakr/plainpairs`, the dataset commit "PlainPairs 0.2.1 (#2)"; weekly versions are not
-tagged). Version 0.2.0 (tag `v0.2.0`, 16 configs, 1,410,823 rows, 563.7 MB of Parquet, and 21
-easy-access files) is the newest minor version and the one mirrored on Kaggle
-(`obadakraishan/plainpairs`). Their figures are in "Version 0.2.1" and "Version 0.2.0" below;
+Version 0.2.2, built by the weekly workflow from the export of 2026-12-09, is the newest on
+Hugging Face (`obadakr/plainpairs`, the dataset commit "PlainPairs 0.2.2 (#3)"; weekly versions
+are not tagged). Version 0.2.0 (tag `v0.2.0`, 16 configs, 1,410,823 rows, 563.7 MB of Parquet,
+and 21 easy-access files) is the newest minor version and the one mirrored on Kaggle
+(`obadakraishan/plainpairs`). Their figures, and those of 0.2.1, the first version the workflow
+built, are in "Version 0.2.2", "Version 0.2.1" and "Version 0.2.0" below;
 the other sections give version 0.1.0's (tag `v0.1.0`), from the build of the openFDA drug
 label export of 2026-11-13.
 
@@ -49,6 +50,21 @@ and states:
 
 > Do not rely on openFDA to make decisions regarding medical care. Always speak to your health
 > provider about the risks and benefits of FDA-regulated products.
+
+## Version 0.2.2 (export of 2026-12-09)
+Built and delivered by the weekly workflow, published on 2026-12-09 as the dataset commit
+"PlainPairs 0.2.2 (#3)". It is built from the openFDA drug label export of 2026-12-09 (14 parts)
+and DailyMed's full release of 2026-11-13 with its update files through 2026-12-08: November's
+monthly file for 2026-11-27 (the first version to read one; `docs/automation.md`, "A month's
+end"), the weekly file of 2026-11-30 to 12-04 and the daily files of 12-07 and 12-08. The NDC
+directory and DailyMed's label list were both read on 2026-12-09. The NCI configuration is
+carried over unchanged (its three files have the same SHA-256 as in 0.2.1).
+
+16 files, 1,413,507 rows and 564.9 MB of Parquet, and 21 easy-access files (792.1 MB); 19,940
+labels in `current`, 15,343 in `unlisted`, 756 summary pages in `nci` and 97 in
+`excluded_otc`; 68,225 text rows held back. Against 0.2.1, by set id: 69 new labels, none
+withdrawn, 2 that left scope, 220 with changed texts, 138 new versions with the same texts and
+123 with changes to record fields only. 53 labels moved from `unlisted` to `current`.
 
 ## Version 0.2.1 (export of 2026-11-27)
 The first version built and delivered by the weekly workflow (`docs/automation.md`), published
