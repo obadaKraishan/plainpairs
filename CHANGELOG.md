@@ -18,7 +18,9 @@ All notable changes to this project are recorded here. The format follows
   the whole file only, so it cannot check a partial read, and the summary says so. The coverage
   counts the weekdays covered by each kind of file, and the run's report names each monthly
   file read. The update had stopped on 2026-12-07 because 2026-11-27 was in no file it could
-  read.
+  read. `docs/automation.md` ("A month's end") describes what it reads and checks, and the
+  first run across a month's end (version 0.2.2): 168 members of November's file read in 60
+  ranges, 99.3 MB of its 2.59 GB.
 - `PoliteClient.get_range`: one byte range of a file, or its last N bytes, as one logged call.
   Only an HTTP 206 with the range asked for is read; a 200 (the whole file) or another range
   stops before a byte is read.
@@ -73,6 +75,9 @@ All notable changes to this project are recorded here. The format follows
 - The README and the data card name version 0.2.1 (the export of 2026-11-27), the first version
   the weekly workflow built and delivered, published as the dataset commit "PlainPairs 0.2.1
   (#2)"; the data card gives its figures.
+- The README and the data card name version 0.2.2 (the export of 2026-12-09), the first version
+  to read a DailyMed monthly file, published as the dataset commit "PlainPairs 0.2.2 (#3)"; the
+  data card gives its figures.
 - The weekly workflow's delivery step says only that the Hub accepts the token.
 - `.gitignore` covers `AGENTS.md`, like `CLAUDE.md`.
 
