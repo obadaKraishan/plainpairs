@@ -92,6 +92,18 @@ def report(
             f"- openFDA drug label export: {s.get('listed_export')} (the last version's: "
             f"{s.get('previous_export')})"
         )
+    retry = s.get("export_retry")
+    if retry:
+        one, two = retry["first_listing"], retry["second_listing"]
+        lines.append(
+            f"- openFDA published an export during the run: the first listing named "
+            f"{one['export_date']} ({one['total_records']:,} labels) and a part did not belong to "
+            f"it; after {retry['waited_seconds'] / 60:g} minutes the listing was read once more "
+            f"and named {two['export_date']} ({two['total_records']:,} labels), and the update "
+            "started over from it"
+        )
+    if s.get("failed_because"):
+        lines.append(f"- the update failed: {s['failed_because']}")
     if s.get("stopped_because"):
         lines.append(f"- the update stopped: {s['stopped_because'].replace('_', ' ')}")
     if s.get("status") == "no_new_export":

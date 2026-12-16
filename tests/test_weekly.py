@@ -113,6 +113,36 @@ def test_the_report_names_a_monthly_file_and_the_days_by_kind():
     assert "the monthly file was not read: the file changed size" in error
 
 
+def test_the_report_names_a_retry_and_why_the_update_failed():
+    because = (
+        "drug-label-0001-of-0014.json.zip does not belong to the export of 2026-12-14: last "
+        "updated '2026-12-11', not '2026-12-14'"
+    )
+    retry = {
+        "because": because,
+        "waited_seconds": 900.0,
+        "first_listing": {"export_date": "2026-12-14", "total_records": 265895},
+        "second_listing": {"export_date": "2026-12-15", "total_records": 266001},
+    }
+    text = weekly.report({**SUMMARY, "export_retry": retry}, version="0.2.3")
+    assert text.startswith("## PlainPairs weekly update: ready")
+    assert "the first listing named 2026-12-14 (265,895 labels)" in text
+    assert "after 15 minutes the listing was read once more and named 2026-12-15" in text
+    assert "the update failed" not in text
+    failed = weekly.report(
+        {
+            "status": "failed",
+            "previous_export": "2026-12-09",
+            "listed_export": "2026-12-14",
+            "export_retry": {**retry, "second_listing": retry["first_listing"]},
+            "failed_because": because,
+        }
+    )
+    assert failed.startswith("## PlainPairs weekly update: failed")
+    assert "- the update failed: drug-label-0001-of-0014.json.zip does not belong" in failed
+    assert "published an export during the run" not in weekly.report(SUMMARY)
+
+
 def test_the_usage_log_is_counted_since_the_run_started(tmp_path):
     log = tmp_path / "usage_log.csv"
     log.write_text(
