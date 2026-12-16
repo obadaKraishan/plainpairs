@@ -652,3 +652,235 @@ def test_a_monthly_file_with_a_bad_member_stops_and_one_not_served_by_ranges_too
     src = _online(tmp_path / "b", outer(), honor=False)
     choice = src.dailymed_choice("2026-11-26", "2026-11-27")
     assert choice.stop == "dailymed_monthly_unreadable" and not choice.directories
+
+
+# --- an export published during a run ----------------------------------------------------------
+
+
+class PublishingSite:
+    """openFDA while it publishes: each reading of the listing moves the site to its next state,
+    a listing and the parts then served under the same addresses (as openFDA's are)."""
+
+    def __init__(self, *states):
+        self.states = list(states)
+        self.listings_read = 0
+        self.parts_asked = []
+
+    def request(self, method, url, headers, timeout, stream):
+        from plainpairs import bulk
+        from tests.test_client import FakeResponse
+
+        if url == bulk.DOWNLOAD_JSON:
+            self.listings_read += 1
+            return FakeResponse(200, json.dumps(self.states[self.listings_read - 1][0]).encode())
+        name = url.rsplit("/", 1)[1]
+        self.parts_asked.append((self.listings_read, name))
+        return FakeResponse(200, self.states[self.listings_read - 1][1][name])
+
+
+class PublishingSources(update.OnlineSources):
+    """The real listing, parts and checks against a :class:`PublishingSite`; DailyMed lists a
+    daily file for each weekday asked about, and none is downloaded."""
+
+    def listings(self, listing):
+        return None, None
+
+    def dailymed_choice(self, after, until):
+        self.asked = [*getattr(self, "asked", []), (after, until)]
+        files = [
+            update.UpdateFile(d, "u", d, 0, "1MB", "0" * 32) for d in update._span(after, until)
+        ]
+        return update.UpdateChoice([], update.coverage(files, [], after, until))
+
+    def dailymed_download(self, choice):
+        return []
+
+
+def _export(tmp_path, day, parts=None):
+    """An invented export: its listing, and its parts by file name."""
+    from tests.test_bulk import listing
+
+    parts = parts or records()
+    folder = write_export(tmp_path / "site", day, parts) / day
+    return (
+        listing([len(p) for p in parts], sum(len(p) for p in parts), day),
+        {p.name: p.read_bytes() for p in folder.glob("*.zip")},
+    )
+
+
+def _publishing(tmp_path, *states):
+    from plainpairs import client as cl
+    from tests.test_client import Clock
+
+    site, clock = PublishingSite(*states), Clock()
+    c = cl.PoliteClient(
+        log=cl.UsageLog(tmp_path / "usage_log.csv"),
+        budget=cl.Budget(max_calls=120, max_bytes=10**9),
+        session=site,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        clock=lambda: "2026-11-24T00:00:00.000Z",
+    )
+    src = PublishingSources(
+        c, tmp_path / "bulk-online", tmp_path / "listed", tmp_path / "pages", tmp_path / "updates",
+        "2026-11-24", log=lambda s: None,
+    )  # fmt: skip
+    return site, src
+
+
+def _with_one_more_label():
+    parts = records()
+    fresh = copy.deepcopy(PLR_WITH_GUIDE)
+    fresh.update(id="doc-new", set_id="set-newx")
+    parts[1] = [*parts[1], fresh]
+    return parts
+
+
+P1, P2 = "drug-label-0001-of-0002.json.zip", "drug-label-0002-of-0002.json.zip"
+
+
+def test_an_export_published_during_a_run_is_read_after_a_wait(tmp_path):
+    _root, prev, st, labels = _previous(tmp_path)
+    old = _export(tmp_path, "2026-11-19")
+    named = _export(tmp_path, "2026-11-20", _with_one_more_label())
+    newer = _export(tmp_path, "2026-11-23", _with_one_more_label())
+    # the listing names the export of 11-20 while every part is still that of 11-19
+    site, src = _publishing(tmp_path, (named[0], old[1]), newer)
+    waits, said = [], []
+    s = update.run(
+        prev, st, tmp_path / "work", src, log=said.append, retry_wait=0, sleep=waits.append
+    )
+    assert s["status"] == "ready" and s["release_check"] == "passed"
+    assert s["listed_export"] == s["new_export"] == "2026-11-23"
+    assert s["changes"].get("new_label") == 1
+    n = sum(len(p) for p in records())
+    retry = s["export_retry"]
+    assert retry["first_listing"] == {"export_date": "2026-11-20", "total_records": n + 1}
+    assert retry["second_listing"] == {"export_date": "2026-11-23", "total_records": n + 1}
+    assert retry["waited_seconds"] == 0 and waits == [0]  # one wait, one retry
+    assert f"{P1} does not belong to the export of 2026-11-20" in retry["because"]
+    assert f"counts a total of {n}, not {n + 1}" in retry["because"]
+    assert json.loads((tmp_path / "work" / "summary.json").read_text()) == s
+    # everything was chosen again from the second listing: the version check, DailyMed, the parts
+    assert src.asked == [("2026-11-13", "2026-11-20"), ("2026-11-13", "2026-11-23")]
+    assert site.parts_asked == [(1, P1), (2, P1), (2, P2)] and site.listings_read == 2
+    assert any("reading the listing once more" in line for line in said)
+    new = pq.read_table(tmp_path / "work" / "tables" / "labels.parquet")
+    assert set(new["export_date"].to_pylist()) == {"2026-11-23"}
+    assert new.num_rows == len(labels) + 1
+
+
+def test_parts_still_stale_after_the_wait_stop_the_run(tmp_path):
+    from plainpairs import bulk
+
+    _root, prev, st, _labels = _previous(tmp_path)
+    old, named = _export(tmp_path, "2026-11-19"), _export(tmp_path, "2026-11-20")
+    stale = (named[0], old[1])
+    site, src = _publishing(tmp_path, stale, stale, named)
+    waits = []
+    with pytest.raises(bulk.ExportChanged) as stop:
+        update.run(
+            prev, st, tmp_path / "work", src, log=lambda s: None, retry_wait=0, sleep=waits.append
+        )
+    assert str(stop.value) == (
+        f"{P1} does not belong to the export of 2026-11-20: last updated '2026-11-19', not "
+        "'2026-11-20'. Stop, read the listing again once, and start over from it."
+    )
+    assert site.listings_read == 2 and waits == [0]  # never a third reading
+    s = json.loads((tmp_path / "work" / "summary.json").read_text())
+    assert s["status"] == "failed" and s["failed_because"] == str(stop.value)
+    assert s["export_retry"]["second_listing"]["export_date"] == "2026-11-20"
+    assert not (tmp_path / "work" / "tables").exists()  # nothing was built
+    assert not (tmp_path / "work" / "pass1").exists()
+
+
+def test_a_second_attempt_over_the_call_cap_leaves_the_retry_on_record(tmp_path):
+    from plainpairs import client as cl
+
+    _root, prev, st, _labels = _previous(tmp_path)
+    old, named = _export(tmp_path, "2026-11-19"), _export(tmp_path, "2026-11-20")
+    _site, src = _publishing(tmp_path, (named[0], old[1]), named)
+    src.client.budget.max_calls = 4  # the listing, a part, the listing, a part: one part short
+    with pytest.raises(cl.CapReached):
+        update.run(prev, st, tmp_path / "work", src, log=lambda s: None, retry_wait=0)
+    s = json.loads((tmp_path / "work" / "summary.json").read_text())
+    assert s["status"] == "failed" and "failed_because" not in s
+    assert s["export_retry"]["second_listing"]["export_date"] == "2026-11-20"
+
+
+def test_a_second_listing_that_is_not_newer_is_no_new_export(tmp_path):
+    _root, prev, st, _labels = _previous(tmp_path)
+    old, named = _export(tmp_path, "2026-11-19"), _export(tmp_path, "2026-11-20")
+    last = _export(tmp_path, "2026-11-13")  # the last version's own export
+    site, src = _publishing(tmp_path, (named[0], old[1]), last)
+    s = update.run(prev, st, tmp_path / "work", src, log=lambda s: None, retry_wait=0)
+    assert s["status"] == "no_new_export" and s["listed_export"] == "2026-11-13"
+    assert s["export_retry"]["first_listing"]["export_date"] == "2026-11-20"
+    assert s["export_retry"]["second_listing"]["export_date"] == "2026-11-13"
+    assert json.loads((tmp_path / "work" / "summary.json").read_text()) == s
+    assert site.parts_asked == [(1, P1)]  # no part was asked for after the second listing
+
+
+def test_parts_of_the_first_attempt_never_mix_into_the_second(tmp_path):
+    from plainpairs import bulk
+
+    _root, prev, st, _labels = _previous(tmp_path)
+    old = _export(tmp_path, "2026-11-19")
+    named = _export(tmp_path, "2026-11-20")
+    newer = _export(tmp_path, "2026-11-23", _with_one_more_label())
+    # part 1 is already the new one and passes its check; part 2 is not
+    half = (named[0], {P1: named[1][P1], P2: old[1][P2]})
+    site, src = _publishing(tmp_path, half, newer)
+    s = update.run(prev, st, tmp_path / "work", src, log=lambda s: None, retry_wait=0)
+    assert s["status"] == "ready" and P2 in s["export_retry"]["because"]
+    assert site.parts_asked == [(1, P1), (1, P2), (2, P1), (2, P2)]
+    root = tmp_path / "bulk-online"
+    assert sorted(p.name for p in root.iterdir()) == ["2026-11-20.set-aside-1", "2026-11-23"]
+    rows = bulk.read_manifest(bulk.manifest_path(root, "2026-11-23"))
+    assert set(rows) == {P1, P2}
+    assert {r["meta_last_updated"] for r in rows.values()} == {"2026-11-23"}
+    for name in (P1, P2):
+        assert (root / "2026-11-23" / name).read_bytes() == newer[1][name]
+    # the first attempt is kept as it was: its good part on its manifest, the stale one beside it
+    aside = bulk.read_manifest(root / "2026-11-20.set-aside-1" / "manifest.csv")
+    assert set(aside) == {P1}
+    assert (root / "2026-11-20.set-aside-1" / P2).read_bytes() == old[1][P2]
+
+
+def test_the_same_export_is_read_again_once_its_parts_have_caught_up(tmp_path):
+    # As on 2026-12-15: the listing already names the new export, its files follow. The second
+    # listing may name the same export, so the stale part must not be found on disk again.
+    _root, prev, st, _labels = _previous(tmp_path)
+    old, named = _export(tmp_path, "2026-11-19"), _export(tmp_path, "2026-11-20")
+    half = (named[0], {P1: named[1][P1], P2: old[1][P2]})
+    site, src = _publishing(tmp_path, half, named)
+    s = update.run(prev, st, tmp_path / "work", src, log=lambda s: None, retry_wait=0)
+    assert s["status"] == "ready" and s["new_export"] == "2026-11-20"
+    assert s["export_retry"]["first_listing"] == s["export_retry"]["second_listing"]
+    assert site.parts_asked == [(1, P1), (1, P2), (2, P1), (2, P2)]
+    assert (tmp_path / "bulk-online" / "2026-11-20" / P2).read_bytes() == named[1][P2]
+
+
+def test_an_ordinary_update_neither_waits_nor_records_a_retry(tmp_path):
+    _root, prev, st, _labels = _previous(tmp_path)
+    site, src = _publishing(tmp_path, _export(tmp_path, "2026-11-20"))
+    s = update.run(prev, st, tmp_path / "work", src, log=lambda s: None, sleep=None)
+    assert s["status"] == "ready" and "export_retry" not in s and site.listings_read == 1
+
+
+@pytest.mark.parametrize(("given", "seconds"), [([], 900), (["--retry-wait", "2.5"], 150)])
+def test_the_command_line_sets_the_wait(tmp_path, monkeypatch, given, seconds):
+    from plainpairs import cli
+
+    got = {}
+
+    def fake_run(*args, **kw):
+        got.update(kw)
+        return {"status": "no_new_export"}
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data" / "raw").mkdir(parents=True)
+    monkeypatch.setattr(cli.update, "run", fake_run)
+    assert cli.main(["update", "--work", "w", "--since", "2026-11-24T00:00:00Z", *given]) == 0
+    assert got["retry_wait"] == seconds
+    assert update.RETRY_WAIT == 900

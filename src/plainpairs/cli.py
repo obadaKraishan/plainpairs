@@ -389,7 +389,7 @@ def cmd_update(args: argparse.Namespace) -> int:
     )  # fmt: skip
     summary = update.run(
         prev_tables, prev_structure, work, sources, workers=args.workers,
-        log=lambda s: print(s, flush=True),
+        log=lambda s: print(s, flush=True), retry_wait=args.retry_wait * 60,
     )  # fmt: skip
     print(json.dumps(summary, indent=1, sort_keys=True))
     print(f"Calls: {client.budget.calls}; bytes: {client.budget.nbytes:,}.")
@@ -890,6 +890,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from-pack", help="start from a published pack instead of a local build")
     p.add_argument("--work", required=True, help="a folder for the new build and summary.json")
     p.add_argument("--workers", type=int, default=6)
+    p.add_argument(
+        "--retry-wait",
+        type=float,
+        default=update.RETRY_WAIT / 60,
+        metavar="MINUTES",
+        help="if openFDA publishes an export during the run, how long to wait before reading its "
+        "listing once more and starting over (default: %(default)g)",
+    )
     caps(p)
     p.set_defaults(func=cmd_update)
 

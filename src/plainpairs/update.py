@@ -27,6 +27,11 @@
    ``current`` and ``unlisted``, runs the codes and the release check, and writes
    ``summary.json`` (counts only, never text).
 
+openFDA writes a new export over the old one's files, so a run that meets a publication finds
+parts that do not belong to the export the listing names (:class:`plainpairs.bulk.ExportChanged`,
+in step 3). The update then waits (:data:`RETRY_WAIT`), reads the listing once more and starts
+over from step 1; if a part still does not belong, it fails (:func:`run`).
+
 Every source is reached through a :class:`Sources` object, so tests run on invented exports.
 """
 
@@ -36,6 +41,7 @@ import calendar
 import json
 import re
 import shutil
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -75,6 +81,9 @@ _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
 #: call cap for retries (the update's cap is 120 calls; about 25 go to the other files).
 MAX_MONTHLY_RANGES = 60
 CALLS_KEPT_BACK = 20
+#: How long the update waits, in seconds, before it reads openFDA's listing again when a part
+#: did not belong to the export the listing named (openFDA was publishing during the run).
+RETRY_WAIT = 15 * 60.0
 #: What a summary says of a monthly file's MD5 when only some members were read.
 MD5_NOT_CHECKED = (
     "not checked: the page's MD5 covers the whole file, and only some members were read; each "
@@ -304,9 +313,17 @@ class OnlineSources:
 
     def label_parts(self, listing: dict[str, Any]) -> list[tuple[int, Path]]:
         export_date, _parts = bulk.label_parts(listing)
-        bulk.fetch_all(
-            self.client, listing, self.bulk_root, 200.0, clock=self.client.clock, log=self.log
-        )
+        try:
+            bulk.fetch_all(
+                self.client, listing, self.bulk_root, 200.0, clock=self.client.clock, log=self.log
+            )
+        except bulk.ExportChanged:
+            # An attempt that starts over must download every part again, even when the listing
+            # still names the same export: nothing of this one may be taken for it.
+            aside = bulk.set_aside(self.bulk_root, export_date)
+            if aside is not None:
+                self.log(f"the parts of this attempt were set aside in {aside.name}")
+            raise
         return tables.parts_from_manifest(self.bulk_root, export_date)
 
     def listings(self, listing: dict[str, Any]) -> tuple[Path, Path]:
@@ -520,12 +537,23 @@ def _carry_structure(
     return {"structure_rows_carried": len(rows) - len(ns), "structure_rows_new": len(ns)}
 
 
+def _write_summary(work: Path, summary: dict[str, Any]) -> None:
+    (work / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+
+
 def _stop(work: Path, summary: dict[str, Any], because: str) -> dict[str, Any]:
     """End the update with ``status = stopped``: the summary is written, nothing is built."""
     summary["status"] = "stopped"
     summary["stopped_because"] = because
-    (work / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    _write_summary(work, summary)
     return summary
+
+
+def _listed(listing: dict[str, Any]) -> dict[str, Any]:
+    """The export date and the total number of labels a listing names."""
+    export_date, _parts = bulk.label_parts(listing)
+    total = int(listing["results"]["drug"]["label"].get("total_records") or 0)
+    return {"export_date": export_date, "total_records": total}
 
 
 def run(
@@ -536,10 +564,17 @@ def run(
     workers: int = 1,
     log: Callable[[str], None] = print,
     timer: Callable[[], float] | None = None,
+    retry_wait: float = RETRY_WAIT,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """One update; returns (and writes to ``work/summary.json``) its counts."""
-    import time
+    """One update; returns (and writes to ``work/summary.json``) its counts.
 
+    When a part does not belong to the export the listing names (openFDA was publishing an
+    export during the run), the update waits ``retry_wait`` seconds, reads the listing once more
+    and starts over from it, with nothing kept from the first attempt; the summary's
+    ``export_retry`` says so. A second such part ends the update: the summary is written with
+    ``status = failed`` and the exception is raised.
+    """
     clock = timer or time.monotonic
     start = clock()
     work = Path(work)
@@ -547,17 +582,75 @@ def run(
     prev_summary = json.loads(
         (Path(prev_tables) / "build_summary.json").read_text(encoding="utf-8")
     )
+
+    def attempt(listing: dict[str, Any], notes: dict[str, Any]) -> dict[str, Any]:
+        return _attempt(
+            listing, notes, prev_summary, Path(prev_tables), Path(prev_structure), work, sources,
+            workers, lambda: clock() - start,
+        )  # fmt: skip
+
+    listing = sources.listing()
+    try:
+        return attempt(listing, {})
+    except bulk.ExportChanged as exc:
+        # Raised only while the parts are fetched and checked, before anything is built.
+        because = str(exc)
+    log(because)
+    log(f"waiting {retry_wait / 60:g} minutes, then reading the listing once more")
+    sleep(retry_wait)
+    again = sources.listing()
+    retry = {
+        "because": because,
+        "waited_seconds": retry_wait,
+        "first_listing": _listed(listing),
+        "second_listing": _listed(again),
+    }
+    log(
+        "starting over from the second listing: the export of {export_date}, {total_records:,} "
+        "labels".format(**retry["second_listing"])
+    )
+    # On record before the second attempt, so a failure of any kind in it leaves a summary that
+    # names the retry; an attempt that ends writes its own over it.
+    failed = {
+        "previous_export": prev_summary["export_date"],
+        "listed_export": retry["second_listing"]["export_date"],
+        "export_retry": retry,
+        "status": "failed",
+    }
+    _write_summary(work, failed)
+    try:
+        return attempt(again, {"export_retry": retry})
+    except bulk.ExportChanged as exc:
+        _write_summary(work, {**failed, "failed_because": str(exc)})
+        raise
+
+
+def _attempt(
+    listing: dict[str, Any],
+    notes: dict[str, Any],
+    prev_summary: dict[str, Any],
+    prev_tables: Path,
+    prev_structure: Path,
+    work: Path,
+    sources: Sources,
+    workers: int,
+    elapsed: Callable[[], float],
+) -> dict[str, Any]:
+    """The whole update from one reading of the listing (``notes`` go into its summary)."""
     prev_export = prev_summary["export_date"]
     prev_release = (prev_summary.get("structure") or {}).get("release_date") or prev_export
     # The day the last build's structure was read through (its full release, or the last day its
     # update files covered), and the full release it started from.
     prev_full = (prev_summary.get("dailymed") or {}).get("full_release") or prev_release
-    listing = sources.listing()
     new_export, _ = bulk.label_parts(listing)
-    summary: dict[str, Any] = {"previous_export": prev_export, "listed_export": new_export}
+    summary: dict[str, Any] = {
+        "previous_export": prev_export,
+        "listed_export": new_export,
+        **notes,
+    }
     if new_export <= prev_export:
         summary["status"] = "no_new_export"
-        (work / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        _write_summary(work, summary)
         return summary
     choice = sources.dailymed_choice(prev_release, new_export)
     summary["dailymed_full_release"] = prev_full
@@ -662,9 +755,9 @@ def run(
     summary["release_check"] = "passed" if not problems else "failed"
     summary["status"] = "ready" if not problems else "stopped"
     summary["new_export"] = new_export
-    summary["seconds"] = round(clock() - start, 1)
+    summary["seconds"] = round(elapsed(), 1)
     summary["finished"] = datetime.now().astimezone().isoformat(timespec="seconds")
-    (work / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    _write_summary(work, summary)
     if problems:
         (work / "release_check_problems.txt").write_text("\n".join(problems), encoding="utf-8")
     return summary
