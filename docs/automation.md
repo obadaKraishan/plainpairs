@@ -18,8 +18,9 @@ and delivered from the maintainer's Mac; the workflow builds 0.2.1 and every ver
 
 ## The weekly run
 1. **When.** A GitHub Actions schedule, Mondays at 07:23 UTC, plus a button to run it by hand.
-   openFDA now lists a new export most days (2026-11-26 and 2026-11-27), so each run takes the
-   newest.
+   openFDA now lists a new export on most weekdays, so each run takes the newest. A run that
+   meets a publication waits and starts over once (see "An export published during a run"
+   below).
 2. **Check for a new export.** Read `download.json`; if `export_date` equals the last release's,
    stop with nothing to do.
 3. **Download.** The 14 parts, one at a time, each streamed and checked against its size; the
@@ -213,6 +214,41 @@ version 0.2.2 from openFDA's export of 2026-12-09 and DailyMed through 2026-12-0
   2.59 GB, and every one passed its check.
 - **The run.** 83 requests, 62 of them ranges, and 2.95 GB read. The update took 3,409 seconds
   and the whole run 66 minutes. The runner's free space did not fall below 82 GB.
+
+## An export published during a run
+openFDA writes each new export over the old one's files: the part addresses never change, and
+`download.json` names the export they should belong to. While an export is being published, the
+listing and the parts can disagree. The scheduled run of 2026-12-14 started at 03:54 UTC on
+2026-12-15 (run 49458713828) and met this: the listing named the export of 2026-12-14 (265,895
+labels), and the first part was still that of 2026-12-11 (a total of 265,657). Every part says
+in its own `meta` which export it belongs to, and the update checks it (`bulk.check_part`), so
+the run stopped after one part. The same run started again by hand at 16:06 UTC read the export
+of 2026-12-15 whole and built version 0.2.3.
+
+What the update does since then, when a part does not belong to the export the listing names:
+
+- **It waits, then reads the listing once more.** The wait is 15 minutes
+  (`plainpairs update --retry-wait MINUTES`).
+- **It starts over from the second listing**: the comparison with the last version's export, the
+  choice of DailyMed's files, and every part. A newer export is built as usual. One that is not
+  newer than the last version's ends the run with `no_new_export`.
+- **Nothing of the first attempt is used.** Its folder, with the parts and their manifest, is
+  renamed next to itself (`2026-12-14.set-aside-1`), never deleted, and the second attempt
+  downloads every part again. This matters most when the second listing names the same export
+  and the parts have caught up: the part that failed its check would otherwise be found on disk
+  and fail again.
+- **It tries again once only.** If a part still does not belong, the run fails with the same
+  message and opens the stop issue.
+- **The record.** `summary.json` holds `export_retry`: the failed check's message, the wait, and
+  the export date and total of both listings. The run's report says the same in one line, and
+  a failed run's report gives the reason.
+
+Both attempts count against the run's caps (120 calls and 4 GB). A whole run read 2.9 GB in
+December 2026, so a first attempt that fails on one of the first seven parts leaves room for the
+second. One that fails later does not: the second then stops at the byte cap, and the run fails.
+
+Only this check leads to a second attempt. A part that cannot be downloaded, or any other error,
+ends the run as before.
 
 ## Text from NCI's cancer information summaries (configuration `nci`)
 NCI updates its summaries one at a time, each with its own "Updated" date, and its sitemap's
