@@ -130,7 +130,7 @@ jobs:
           set +e
           uv run --no-sync python -I -m plainpairs update --from-pack "$RUNNER_TEMP/prev" \
             --work "$RUNNER_TEMP/work" --since "$since" --workers 4 \
-            --max-calls 120 --max-bytes 7000000000
+            --max-calls 200 --max-bytes 7000000000
           code=$?
           set -e
           summary="$RUNNER_TEMP/work/summary.json"
