@@ -69,7 +69,7 @@ from plainpairs import (
     structure,
     tables,
 )
-from plainpairs.client import RangeNotHonored
+from plainpairs.client import RangeNotHonored, SourceBlocked
 
 #: A daily file (``dm_spl_daily_update_MMDDYYYY.zip``), a weekly one
 #: (``dm_spl_weekly_update_MMDDYY_MMDDYY.zip``, Monday to Friday, two-digit years) or a monthly
@@ -299,7 +299,7 @@ class LookBack:
 #: Why a label looked for stays without structure. One whose version is found can still be
 #: ``unlisted``, for its patient text (:data:`plainpairs.structure.UNLISTED_REASONS`).
 LOOK_BACK_REASONS = (
-    "no_listed_file",  # no listed file covers the day its version was uploaded
+    "no_listed_file",  # no file DailyMed still lists (or serves) covers its version's upload day
     "not_in_the_file",  # the file that covers that day does not hold its version
     "no_upload_date",  # DailyMed serves its version, and the list gives no date for it
     "replaced_on_dailymed",  # DailyMed serves a newer version; no file read holds this one
@@ -389,7 +389,11 @@ def other_version_set_ids(prev_tables: Path, structure_dirs: list[Path]) -> set[
     for d in structure_dirs:
         path = Path(d) / "index.parquet"
         if path.exists():
-            out |= {s.lower() for s in pq.read_table(path)["set_id"].to_pylist() if s}
+            out |= {
+                s.lower()
+                for s in pq.read_table(path, columns=["set_id"])["set_id"].to_pylist()
+                if s
+            }
     labels = pq.read_table(
         Path(prev_tables) / "labels.parquet", columns=["set_id", "unlisted_reason"]
     ).to_pylist()
@@ -515,12 +519,20 @@ class OnlineSources:
     def dailymed_look_back(self, back: LookBack) -> tuple[list[Path], dict[str, Any]]:
         """For each file of the look-back, its zip directory and then the members of the set ids
         wanted from it, read and checked as a monthly file's are. The files with the fewest
-        members are read first, so the calls they do not use go to the others."""
+        members are read first, so the calls they do not use go to the others. The page was read
+        before the build: a file DailyMed has taken away since then (HTTP 404 or 410) is left out
+        of the counts, like one the page no longer lists."""
         paths: list[Path] = []
         counts: dict[str, Any] = {}
         plans = []
         for f in back.files:
-            rz = remote_zip.read_directory(self.client, f.url)
+            try:
+                rz = remote_zip.read_directory(self.client, f.url)
+            except SourceBlocked as exc:
+                if exc.status not in (404, 410):
+                    raise
+                self.log(f"DailyMed {f.kind} file {f.name} is no longer served: {exc}")
+                continue
             plans.append((f, rz, members_needed(rz.members, back.wanted[f.name])))
         plans.sort(key=lambda p: len(p[2]))
         for i, (f, rz, wanted) in enumerate(plans):
@@ -708,11 +720,15 @@ def _look_back_counts(
     if (back_dir / "index.parquet").exists():
         index = pq.read_table(back_dir / "index.parquet", columns=["set_id", "version_match"])
         found = {r["set_id"] for r in index.to_pylist() if r["version_match"]} & set(back.labels)
+    gone = {sid for f in back.files if f.name not in files for sid in back.wanted[f.name]}
     kept = {}
     for r in labels:
         sid = r["set_id"].lower()
         if sid in back.labels and r["configuration"] == "unlisted":
-            kept[sid] = r["unlisted_reason"] if sid in found else back.labels[sid]
+            why = back.labels[sid]
+            if why == "not_in_the_file" and sid in gone:
+                why = "no_listed_file"
+            kept[sid] = r["unlisted_reason"] if sid in found else why
     counts = {
         "looked_for": len(back.labels),
         "same_version_served": back.same_version_served,
@@ -987,7 +1003,7 @@ def _attempt(
         "full_release": prev_full,
         "updates_through": through,
         "update_files": [f.name for f in choice.files],
-        "look_back_files": [f.name for f in back.files],
+        "look_back_files": [f.name for f in back.files if f.name in looked],
     }
     (final / "build_summary.json").write_text(json.dumps(built, indent=1), encoding="utf-8")
     codes.build(

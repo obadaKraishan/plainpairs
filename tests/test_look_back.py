@@ -15,7 +15,7 @@ import pytest
 from plainpairs import client as cl
 from plainpairs import codes, listed, pack, spl_release, tables, update, weekly
 from tests.label_samples import PLR_WITH_GUIDE
-from tests.test_client import Clock
+from tests.test_client import Clock, FakeResponse
 from tests.test_listed import HEADER, dailymed_zip
 from tests.test_release import _nci_tables, write_structure
 from tests.test_spl import GUIDE, doc, section
@@ -170,6 +170,28 @@ def test_a_file_no_longer_listed_leaves_its_labels_unlisted_and_counted(tmp_path
     text = weekly.report(s)
     assert "no file read; kept `unlisted`: 1 (1 whose file is no longer listed)" in text
     assert "serves their version: 1 (1 whose file is no longer listed)" in text
+
+
+def test_a_file_taken_away_during_the_run_counts_as_no_longer_listed(tmp_path):
+    root, last, st = last_version(tmp_path, {1: 1, 2: 1})
+    export(root, "2026-12-15", {1: 2, 2: 2})
+    files = {NOV: update_file((1, 2)), WEEK_1130: update_file((2, 2))}
+    files |= {WEEK_1207: update_file(), DAY_1214: update_file()}
+    rows = {1: (2, "11/23/2026"), 2: (2, "12/01/2026")}
+    src = online(tmp_path, root, "2026-12-15", files, rows)
+    gone = src.site.files[spl_release.FILE_HOST + NOV]
+    gone.request = lambda *a: FakeResponse(404, b"")
+    s = update.run(last, st, tmp_path / "work", src, log=lambda s: None)
+    assert s["status"] == "ready" and s["moved"] == {"current_to_unlisted": 1}
+    assert s["look_back"]["found"] == 1 and list(s["look_back"]["files"]) == [WEEK_1130]
+    assert s["look_back"]["kept_unlisted"] == {"no_listed_file": 1}
+    built = json.loads((tmp_path / "work" / "tables" / "build_summary.json").read_text())
+    assert built["dailymed"]["look_back_files"] == [WEEK_1130]
+    # any other refusal still ends the run: a 403 means the source blocks this client
+    gone.request = lambda *a: FakeResponse(403, b"")
+    src.updates_root = tmp_path / "updates-again"
+    with pytest.raises(cl.SourceBlocked):
+        update.run(last, st, tmp_path / "work2", src, log=lambda s: None)
 
 
 def test_a_member_of_the_look_back_that_fails_its_crc_stops_the_update(tmp_path):

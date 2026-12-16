@@ -257,7 +257,8 @@ What the update does since then, after it has read its usual files:
   against the directory's CRC-32 and size.
 - **What stops the run.** A member that fails its check (`dailymed_member_check_failed`), or a
   listed file whose directory or members cannot be read (`dailymed_look_back_unreadable`).
-- **What does not.** A file DailyMed no longer lists: its labels stay `unlisted` and are counted.
+- **What does not.** A file DailyMed no longer lists, or has taken away since the page was read:
+  its labels stay `unlisted` and are counted.
 - **The record.** `summary.json` holds `look_back`: the days covered, the labels looked for and
   found, the files, ranges and bytes, and the labels kept `unlisted`, by reason. The run's
   report says the same in one line.
