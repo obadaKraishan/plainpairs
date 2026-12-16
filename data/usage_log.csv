@@ -965,3 +965,12 @@ time,method,host,path,query,status,bytes,seconds
 2026-12-09T16:03:57.498Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_monthly_update_nov2026.zip,,206,131072,0.195
 2026-12-09T16:03:58.695Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_monthly_update_nov2026.zip,,206,632811,0.240
 2026-12-16T16:38:50.369Z,GET,api.fda.gov,/download.json,,200,603044,0.397
+2026-12-16T20:14:55.761Z,GET,dailymed.nlm.nih.gov,/dailymed/spl-resources-all-drug-labels.cfm,,200,108296,0.445
+2026-12-16T20:14:58.609Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_zip_files_meta_data.zip,,200,7649465,8.408
+2026-12-16T20:15:08.022Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_monthly_update_nov2026.zip,,206,131072,0.505
+2026-12-16T20:15:09.531Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_monthly_update_nov2026.zip,,206,632811,0.996
+2026-12-16T20:15:11.533Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_weekly_update_120726_121126.zip,,206,131072,0.517
+2026-12-16T20:15:13.055Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_weekly_update_120726_121126.zip,,206,108011,0.452
+2026-12-16T20:15:14.511Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_daily_update_12142026.zip,,206,131072,0.322
+2026-12-16T20:16:09.301Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_weekly_update_113026_120426.zip,,206,131072,0.512
+2026-12-16T20:16:10.818Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_weekly_update_113026_120426.zip,,206,16700,0.568
