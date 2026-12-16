@@ -7,6 +7,19 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The weekly update looks back for versions DailyMed published before openFDA's export had them.
+  An update keeps only the versions that match the export of its day, and no later one went back
+  for the others, so 137 labels fell from `current` to `unlisted` in 0.2.3. After its usual
+  files, the update now takes the labels still without structure, finds the file that holds each
+  version by its upload date on DailyMed's label list, and reads only those members by byte
+  ranges, each checked against its CRC-32 and size (`update.plan_look_back`). Nothing is kept
+  between runs. A file no longer listed leaves its labels `unlisted`, counted by reason
+  (`look_back` in `summary.json`). The run's report has a line for the look-back, and one for
+  the labels that fell from `current` although DailyMed serves their version, which should be
+  0. The weekly run's call cap is 200 (it was 120). `docs/automation.md` ("A version DailyMed
+  published before openFDA's export") describes it.
+- `listed.read_dailymed` also gives the day DailyMed uploaded the version it serves
+  (`Listings.dailymed_uploaded`). It is in no table.
 - The weekly update starts over once when openFDA publishes an export during the run. A part
   that does not belong to the export the listing names used to end the run
   (`bulk.ExportChanged`), as on 2026-12-15. The update now waits 60 minutes (`plainpairs update

@@ -50,8 +50,11 @@ and delivered from the maintainer's Mac; the workflow builds 0.2.1 and every ver
    or the export day itself) is counted and allowed. **At a month's end** DailyMed folds the
    past month's weekly files into one monthly file, so a day whose weekly file is gone is read
    from its month's file (see "A month's end" below). A label changed since the last run is read from the update
-   that holds its new version; an unchanged label keeps the structure of the last build. The
-   zip file metadata (7.65 MB) is read again for the "served" flag. About 0.7 GB a week, read
+   that holds its new version, or, when DailyMed published that version before openFDA's export
+   had it, from the earlier file that holds it (see "A version DailyMed published before
+   openFDA's export" below); an unchanged label keeps the structure of the last build. The
+   zip file metadata (7.65 MB) is read again for the "served" flag and for the day each version
+   was uploaded. About 0.7 GB a week, read
    in place like the full release (the first run, on 2026-11-27, read one daily file of
    129 MB). The weekly run never reads the full release: it rebuilds the last version's structure
    from the published `current` tables (their measures from structure) and reads only update
@@ -122,7 +125,7 @@ requests", and no write. Its steps:
    manifest, each configuration's labels, patient texts and section pairs, and the NCI tables:
    58 MB for 0.2.0), and name the next version (`python -m plainpairs.weekly next-version`:
    the last number raised, 0.2.0 to 0.2.1);
-4. `plainpairs update --from-pack` with four workers and the caps of 120 calls and 7 GB,
+4. `plainpairs update --from-pack` with four workers and the caps of 200 calls and 7 GB,
    counted from the step's start;
 5. if the update is ready: `release build` and `release check` (the pack on its own, with its
    easy-access layer row for row), then Hugging Face's own card validator;
@@ -226,6 +229,60 @@ version 0.2.2 from openFDA's export of 2026-12-09 and DailyMed through 2026-12-0
 - **The run.** 83 requests, 62 of them ranges, and 2.95 GB read. The update took 3,409 seconds
   and the whole run 66 minutes. The runner's free space did not fall below 82 GB.
 
+## A version DailyMed published before openFDA's export
+DailyMed often publishes a label's new version days or weeks before openFDA's export has it. An
+update keeps only the versions that match the export of its day, and the next one reads only
+DailyMed's files for the days since. A version that came early was therefore read too soon once
+and never again, and its label fell to `unlisted` when openFDA caught up. Version 0.2.3 lost
+137 labels from `current` this way. DailyMed had uploaded 136 of the new versions on 2026-11-23;
+0.2.0 read that day's file while openFDA's export still held the versions before them.
+
+What the update does since then, after it has read its usual files:
+
+- **What it looks for.** Of the labels whose version no file has given yet, two kinds:
+  - DailyMed's label list serves the label's own version and dates its upload after the full
+    release and no later than the last day already read through;
+  - the label's reason is `other_version`, and DailyMed serves a newer version or no longer
+    lists the label. The list does not date such a version, so it is looked for in every
+    listed file from the full release up to the day it was replaced (or the last day already
+    read through).
+- **Where.** The label list (read by every run) gives the day the version it serves was
+  uploaded, and that day falls in the daily, weekly or monthly file that holds it: true of all
+  2,374 label members checked in the files of 2026-11-16 to 11-25. So the day names the file,
+  and nothing is kept from one run to the next. A file the run has already read is not opened
+  again.
+- **How.** Each file's zip directory is read by byte ranges, then only the members wanted, in
+  at most 60 ranges a file, as for a monthly file. The files with the fewest members go first,
+  and the calls left under the cap are shared between the files. Every member is checked
+  against the directory's CRC-32 and size.
+- **What stops the run.** A member that fails its check (`dailymed_member_check_failed`), or a
+  listed file whose directory or members cannot be read (`dailymed_look_back_unreadable`).
+- **What does not.** A file DailyMed no longer lists: its labels stay `unlisted` and are counted.
+- **The record.** `summary.json` holds `look_back`: the days covered, the labels looked for and
+  found, the files, ranges and bytes, and the labels kept `unlisted`, by reason. The run's
+  report says the same in one line.
+
+The report also gives the number of labels that **fell from `current` although DailyMed serves
+their version**. It should be 0. Above 0, the line gives the reasons. One of them is no fault:
+DailyMed uploaded the version after the last file it has posted, and the next update reads it.
+
+**What it costs.** On 2026-12-16 DailyMed's files were sized for the labels of 0.2.3, from their
+zip directories only. There were 173 labels to look for. The list dates the versions of 165 of
+them, and each of the 165 has a member in the file that covers its day (164 of them in
+November's monthly file). With the other 8 labels, that is four files, 75 requests and 112 MB.
+
+**What it does not reach.** Versions uploaded before the full release. 0.2.3 has 93 `unlisted`
+labels whose version DailyMed served before 2026-11-13, and no update file would give them:
+
+- 43 are plasma derivatives and cellular therapies, kinds that the human prescription release
+  does not hold;
+- 38 were uploaded on 2026-01-12. The full release misses that day: the list dates 1,120 labels
+  to it, and the release holds none of them in that version (101 in an older one). The oldest
+  update file listed is May's;
+- 8 are in the release in their own version, with a patient text that the XML lacks or words
+  differently;
+- 4 are not in the release, and the openFDA record names no product type.
+
 ## An export published during a run
 openFDA writes each new export over the old one's files: the part addresses never change, and
 `download.json` names the export they should belong to. While an export is being published, the
@@ -255,9 +312,9 @@ What the update does since then, when a part does not belong to the export the l
   the export date and total of both listings. The run's report says the same in one line, and
   a failed run's report gives the reason.
 
-Both attempts count against the run's caps (120 calls and 7 GB; 4 GB until 2026-12-16). A whole
-run read 2.9 GB in December 2026, 1.9 GB of it the parts, so two full exports and DailyMed's files
-fit, with room for the export to grow.
+Both attempts count against the run's caps (200 calls and 7 GB; 120 calls and 4 GB until
+2026-12-16). A whole run read 2.9 GB in December 2026, 1.9 GB of it the parts, so two full
+exports and DailyMed's files fit, with room for the export to grow.
 
 Only this check leads to a second attempt. A part that cannot be downloaded, or any other error,
 ends the run as before.
