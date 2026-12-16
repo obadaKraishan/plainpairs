@@ -189,6 +189,32 @@ def test_fetch_all_stops_when_a_part_belongs_to_another_export(tmp_path):
     assert not bulk.manifest_path(tmp_path / "bulk", "2026-11-13").exists()
 
 
+def test_a_stale_part_is_met_again_until_its_folder_is_set_aside(tmp_path):
+    # The listing names the new export first; its second part is still the old one, then catches up.
+    lst = listing([3, 2], 5)
+    root = tmp_path / "bulk"
+    stale = part_zip_bytes(2, 3, 5, date="2026-11-12")
+    c, _, _ = make(tmp_path, [FakeResponse(body=part_zip_bytes(3, 0, 5)), FakeResponse(body=stale)])
+    kw = {"clock": lambda: "T", "log": lambda s: None}
+    with pytest.raises(bulk.ExportChanged, match="0002-of-0002"):
+        bulk.fetch_all(c, lst, root, 1, **kw)
+    with pytest.raises(bulk.ExportChanged, match="0002-of-0002"):  # the file on disk, no request
+        bulk.fetch_all(c, lst, root, 1, **kw)
+    aside = bulk.set_aside(root, "2026-11-13")
+    assert aside == root / "2026-11-13.set-aside-1" and not (root / "2026-11-13").exists()
+    assert sorted(p.name for p in aside.iterdir()) == [
+        "drug-label-0001-of-0002.json.zip",
+        "drug-label-0002-of-0002.json.zip",
+        "manifest.csv",
+    ]
+    good = [FakeResponse(body=part_zip_bytes(3, 0, 5)), FakeResponse(body=part_zip_bytes(2, 3, 5))]
+    c, session, _ = make(tmp_path, good)
+    rows = bulk.fetch_all(c, lst, root, 1, **kw)
+    assert [r["how"] for r in rows] == ["downloaded", "downloaded"] and len(session.calls) == 2
+    assert bulk.set_aside(root, "2026-11-13") == root / "2026-11-13.set-aside-2"
+    assert bulk.set_aside(root, "2026-11-13") is None
+
+
 def test_check_part_reports_every_mismatch(tmp_path):
     z = tmp_path / "p.zip"
     z.write_bytes(part_zip_bytes(2, 0, 9))

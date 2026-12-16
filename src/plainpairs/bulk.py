@@ -187,6 +187,26 @@ def manifest_path(root: Path, export_date: str) -> Path:
     return root / export_date / "manifest.csv"
 
 
+def set_aside(root: Path, export_date: str) -> Path | None:
+    """Move an export's folder out of the way after :class:`ExportChanged`: renamed next to
+    itself to ``<export date>.set-aside-N``, with its manifest; nothing is deleted.
+
+    A part that failed its check stays on disk under the name the next attempt looks for, and
+    the parts before it have manifest lines. Once the folder is set aside, an attempt that
+    starts over downloads every part again, even when the listing still names the same export.
+    Returns the new path (``None`` when there is no such folder).
+    """
+    folder = Path(root) / export_date
+    if not folder.is_dir():
+        return None
+    n = 1
+    while (aside := folder.with_name(f"{folder.name}.set-aside-{n}")).exists():
+        n += 1
+    folder.rename(aside)
+    durable.flush_folder(aside.parent)
+    return aside
+
+
 def read_manifest(path: Path) -> dict[str, dict[str, str]]:
     """Manifest rows by file name (empty when there is no manifest yet)."""
     if not path.exists():
