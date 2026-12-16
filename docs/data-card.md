@@ -1,12 +1,12 @@
 # PlainPairs data card
 
-Version 0.2.2, built by the weekly workflow from the export of 2026-12-09, is the newest on
-Hugging Face (`obadakr/plainpairs`, the dataset commit "PlainPairs 0.2.2 (#3)"; weekly versions
+Version 0.2.3, built by the weekly workflow from the export of 2026-12-15, is the newest on
+Hugging Face (`obadakr/plainpairs`, the dataset commit "PlainPairs 0.2.3 (#4)"; weekly versions
 are not tagged). Version 0.2.0 (tag `v0.2.0`, 16 configs, 1,410,823 rows, 563.7 MB of Parquet,
 and 21 easy-access files) is the newest minor version and the one mirrored on Kaggle
-(`obadakraishan/plainpairs`). Their figures, and those of 0.2.1, the first version the workflow
-built, are in "Version 0.2.2", "Version 0.2.1" and "Version 0.2.0" below;
-the other sections give version 0.1.0's (tag `v0.1.0`), from the build of the openFDA drug
+(`obadakraishan/plainpairs`). Their figures, and those of 0.2.2 and of 0.2.1, the first version
+the workflow built, are in "Version 0.2.3", "Version 0.2.2", "Version 0.2.1" and "Version 0.2.0"
+below; the other sections give version 0.1.0's (tag `v0.1.0`), from the build of the openFDA drug
 label export of 2026-11-13.
 
 ## What it is
@@ -50,6 +50,28 @@ and states:
 
 > Do not rely on openFDA to make decisions regarding medical care. Always speak to your health
 > provider about the risks and benefits of FDA-regulated products.
+
+## Version 0.2.3 (export of 2026-12-15)
+Built and delivered by the weekly workflow, published on 2026-12-15 as the dataset commit
+"PlainPairs 0.2.3 (#4)". It is built from the openFDA drug label export of 2026-12-15 (14 parts)
+and DailyMed's full release of 2026-11-13 with its update files through 2026-12-14: the weekly
+file of 2026-12-07 to 12-11 and the daily file of 12-14. The NDC directory and DailyMed's label
+list were both read on 2026-12-15. The NCI configuration is carried over unchanged (its three
+files have the same SHA-256 as in 0.2.2).
+
+16 files, 1,415,166 rows and 565.7 MB of Parquet, and 21 easy-access files (792.1 MB); 19,827
+labels in `current`, 15,501 in `unlisted`, 756 summary pages in `nci` and 98 in
+`excluded_otc`; 68,325 text rows held back. Against 0.2.2, by set id: 46 new labels, none
+withdrawn, 1 that left scope, 186 with changed texts, 156 new versions with the same texts and
+81 with changes to record fields only. 137 labels moved from `current` to `unlisted`, and none
+moved the other way.
+
+Those 137 labels are in `unlisted` because of how the update reads DailyMed, not because DailyMed
+dropped them. Each has a new version in this export (`unlisted_reason` is `other_version`). On
+2026-12-09 DailyMed's list already gave 136 of them in that version, while openFDA's export still
+held the version before it. The update files read for this version do not hold those versions, so
+the labels have no measures from structure here. They keep their measures from the JSON, as every
+`unlisted` label does.
 
 ## Version 0.2.2 (export of 2026-12-09)
 Built and delivered by the weekly workflow, published on 2026-12-09 as the dataset commit

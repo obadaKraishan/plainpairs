@@ -17,10 +17,21 @@ and delivered from the maintainer's Mac; the workflow builds 0.2.1 and every ver
   requests without a key (1,000 a day); no key is needed.
 
 ## The weekly run
-1. **When.** A GitHub Actions schedule, Mondays at 07:23 UTC, plus a button to run it by hand.
-   openFDA now lists a new export on most weekdays, so each run takes the newest. A run that
-   meets a publication waits and starts over once (see "An export published during a run"
-   below).
+1. **When.** A GitHub Actions schedule, Mondays at 02:23 UTC (07:23 UTC until 2026-12-16), plus
+   a button to run it by hand. openFDA now lists a new export on most weekdays, so each run
+   takes the newest. The hour is chosen to keep clear of openFDA's publication:
+   - **GitHub starts scheduled runs late.** The first three, due at 07:23 UTC, started 13.0,
+     13.5 and 20.5 hours later.
+   - **openFDA seems to publish overnight in the United States.** The export of 2026-11-27
+     appeared between 00:35 and 13:23 UTC that day, and one was being published at 03:54 UTC on
+     2026-12-15. On Monday 2026-11-30 at 20:25 UTC, and on Monday 2026-12-07 at 20:55 UTC, the
+     listing still named Friday's export.
+   - **So a run due at 02:23 UTC on Monday should miss it either way.** On time, it runs on
+     Sunday evening in the United States; as late as those three, between about 15:25 and 22:55
+     UTC on Monday. A later hour would push a late run into the next night.
+
+   This rests on a few weeks of runs. A run that meets a publication all the same waits and
+   starts over once (see "An export published during a run" below).
 2. **Check for a new export.** Read `download.json`; if `export_date` equals the last release's,
    stop with nothing to do.
 3. **Download.** The 14 parts, one at a time, each streamed and checked against its size; the
@@ -111,7 +122,7 @@ requests", and no write. Its steps:
    manifest, each configuration's labels, patient texts and section pairs, and the NCI tables:
    58 MB for 0.2.0), and name the next version (`python -m plainpairs.weekly next-version`:
    the last number raised, 0.2.0 to 0.2.1);
-4. `plainpairs update --from-pack` with four workers and the caps of 120 calls and 4 GB,
+4. `plainpairs update --from-pack` with four workers and the caps of 120 calls and 7 GB,
    counted from the step's start;
 5. if the update is ready: `release build` and `release check` (the pack on its own, with its
    easy-access layer row for row), then Hugging Face's own card validator;
@@ -133,7 +144,7 @@ report (counts only). While delivery is off, it writes the would-be issue to the
 
 **Measured.** The first run by hand, with delivery off (2026-11-27, run 46011002223), took
 1 h 2 min 39 s on a standard runner, 3,273 s of it in the update: 19 calls and 2,048,518,491
-bytes, inside the caps of 120 calls and 4 GB. Free space on the runner was 87 GB at the start,
+bytes, inside the caps of that time (120 calls and 4 GB). Free space on the runner was 87 GB at the start,
 84 GB after the update and 82 GB after the pack. It built 0.2.1 from the export of 2026-11-27
 (3 labels with record fields changed only), and every check passed: the release check (0
 problems), the pack check and the card validator. The two delivery steps were skipped and no
@@ -144,7 +155,7 @@ opened the draft pull request #2 "PlainPairs 0.2.1" on the dataset, and its sign
 found 40 of 40 files matching the pack by hash and none extra. The maintainer published and
 merged it as the dataset commit "PlainPairs 0.2.1 (#2)".
 
-**Switched on and off.** The schedule (Mondays, 07:23 UTC) and `DELIVERY_ENABLED: "true"` change
+**Switched on and off.** The schedule (Mondays, 02:23 UTC) and `DELIVERY_ENABLED: "true"` change
 together, in one pull request (a test checks it). They were switched on on 2026-11-27; the first
 scheduled run is on Monday, 2026-11-30. Setting `DELIVERY_ENABLED` back to "false"
 makes every run a dry run: it builds and checks, uploads nothing and opens no issue. A run can
@@ -227,8 +238,9 @@ of 2026-12-15 whole and built version 0.2.3.
 
 What the update does since then, when a part does not belong to the export the listing names:
 
-- **It waits, then reads the listing once more.** The wait is 15 minutes
-  (`plainpairs update --retry-wait MINUTES`).
+- **It waits, then reads the listing once more.** The wait is 60 minutes
+  (`plainpairs update --retry-wait MINUTES`); the job's limit of 300 minutes leaves room for the
+  wait and two attempts.
 - **It starts over from the second listing**: the comparison with the last version's export, the
   choice of DailyMed's files, and every part. A newer export is built as usual. One that is not
   newer than the last version's ends the run with `no_new_export`.
@@ -243,9 +255,9 @@ What the update does since then, when a part does not belong to the export the l
   the export date and total of both listings. The run's report says the same in one line, and
   a failed run's report gives the reason.
 
-Both attempts count against the run's caps (120 calls and 4 GB). A whole run read 2.9 GB in
-December 2026, so a first attempt that fails on one of the first seven parts leaves room for the
-second. One that fails later does not: the second then stops at the byte cap, and the run fails.
+Both attempts count against the run's caps (120 calls and 7 GB; 4 GB until 2026-12-16). A whole
+run read 2.9 GB in December 2026, 1.9 GB of it the parts, so two full exports and DailyMed's files
+fit, with room for the export to grow.
 
 Only this check leads to a second attempt. A part that cannot be downloaded, or any other error,
 ends the run as before.

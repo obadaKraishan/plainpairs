@@ -341,7 +341,13 @@ def test_the_weekly_workflow_is_one_job_with_the_token_in_one_step():
     # switched on and off as one: the schedule exactly when delivery is on
     on = re.search(r'^  DELIVERY_ENABLED: "(true|false)"$', wf, re.M).group(1)
     assert ("schedule:" in wf.split("\npermissions:")[0]) == (on == "true")
-    assert "--max-calls 120 --max-bytes 4000000000" in wf
+    # early on Monday, clear of openFDA's overnight publication even when GitHub starts it late
+    assert re.findall(r'cron: "([^"]+)"', wf) == (["23 2 * * 1"] if on == "true" else [])
+    # room for two attempts (two full exports) and DailyMed's files, and time for the wait
+    assert "--max-calls 120 --max-bytes 7000000000" in wf
+    assert (
+        int(re.search(r"timeout-minutes: (\d+)", wf).group(1)) * 60 >= update.RETRY_WAIT + 3 * 3600
+    )
     issue = _active(".github/workflows/failure-issue.yml")
     assert "\npermissions: {}\n" in issue and "issues: write" in issue
     assert "contents: write" not in issue and "secrets." not in issue
@@ -868,7 +874,7 @@ def test_an_ordinary_update_neither_waits_nor_records_a_retry(tmp_path):
     assert s["status"] == "ready" and "export_retry" not in s and site.listings_read == 1
 
 
-@pytest.mark.parametrize(("given", "seconds"), [([], 900), (["--retry-wait", "2.5"], 150)])
+@pytest.mark.parametrize(("given", "seconds"), [([], 3600), (["--retry-wait", "2.5"], 150)])
 def test_the_command_line_sets_the_wait(tmp_path, monkeypatch, given, seconds):
     from plainpairs import cli
 
@@ -883,4 +889,4 @@ def test_the_command_line_sets_the_wait(tmp_path, monkeypatch, given, seconds):
     monkeypatch.setattr(cli.update, "run", fake_run)
     assert cli.main(["update", "--work", "w", "--since", "2026-11-24T00:00:00Z", *given]) == 0
     assert got["retry_wait"] == seconds
-    assert update.RETRY_WAIT == 900
+    assert update.RETRY_WAIT == 3600
