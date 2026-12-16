@@ -5,7 +5,8 @@
   or, failing that, when its document id is an entry's ``spl_id``.
 - **DailyMed's zip file metadata** (``dm_spl_zip_files_meta_data.zip``, pipe-delimited
   ``SETID|ZIP_FILE_NAME|UPLOAD_DATE|SPL_VERSION|TITLE``): one row per label DailyMed serves, with
-  its current version. Only the set id and the version are read; the title is never kept.
+  its current version. Only the set id, the version and that version's upload date are read (the
+  date tells the weekly update which of DailyMed's files holds it); the title is never kept.
 
 Both files are read straight from their archives, never unpacked to disk. The flags say only
 whether a source lists the label on the day its file was made; they say nothing about a
@@ -20,6 +21,7 @@ import zipfile
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +81,8 @@ class Listings:
     ndc_set_ids: frozenset[str] = frozenset()
     ndc_spl_ids: frozenset[str] = frozenset()
     dailymed_versions: dict[str, int] = field(default_factory=dict)
+    #: The ISO date DailyMed uploaded the version it serves (no entry when the list gives none).
+    dailymed_uploaded: dict[str, str] = field(default_factory=dict)
     sources: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -115,8 +119,19 @@ def _version(raw: str) -> int | None:
     return int(raw) if raw.isdigit() else None
 
 
-def read_dailymed_rows(lines: Iterable[str]) -> tuple[dict[str, int], dict[str, int]]:
-    """Set id -> current version from the metadata's pipe-delimited lines, and counts."""
+def _upload_day(raw: str) -> str | None:
+    """``MM/DD/YYYY`` as an ISO date; ``None`` when it is not such a date."""
+    try:
+        return datetime.strptime((raw or "").strip(), "%m/%d/%Y").date().isoformat()
+    except ValueError:
+        return None
+
+
+def read_dailymed_rows(
+    lines: Iterable[str],
+) -> tuple[dict[str, int], dict[str, str], dict[str, int]]:
+    """Set id -> current version, set id -> the day that version was uploaded, and counts, from
+    the metadata's pipe-delimited lines."""
     reader = csv.reader(lines, delimiter="|", quoting=csv.QUOTE_NONE)
     header = next(reader, None)
     if header is None or [h.strip().upper() for h in header[:4]] != list(DAILYMED_COLUMNS[:4]):
@@ -125,6 +140,7 @@ def read_dailymed_rows(lines: Iterable[str]) -> tuple[dict[str, int], dict[str, 
             "SPL_VERSION; check the file against the mapping-files page."
         )
     versions: dict[str, int] = {}
+    uploaded: dict[str, str] = {}
     c: Counter[str] = Counter()
     for row in reader:
         if not row or not row[0].strip():
@@ -136,14 +152,22 @@ def read_dailymed_rows(lines: Iterable[str]) -> tuple[dict[str, int], dict[str, 
             c["rows_without_version"] += 1
             versions.setdefault(set_id, 0)
             continue
-        versions[set_id] = max(version, versions.get(set_id, 0))
+        day = _upload_day(row[2])
+        c["rows_without_date"] += day is None
+        if version >= versions.get(set_id, 0):
+            versions[set_id] = version
+            uploaded.pop(set_id, None)  # the date of a lower version says nothing of this one
+            if day:
+                uploaded[set_id] = day
     c["distinct_set_ids"] = len(versions)
-    return versions, dict(c)
+    return versions, uploaded, dict(c)
 
 
-def read_dailymed(path: Path | str) -> tuple[dict[str, int], dict[str, int]]:
-    """Set id -> version from every metadata member of the archive at ``path``."""
+def read_dailymed(path: Path | str) -> tuple[dict[str, int], dict[str, str], dict[str, int]]:
+    """Set id -> version, set id -> that version's upload day, and counts, from every metadata
+    member of the archive at ``path``."""
     versions: dict[str, int] = {}
+    uploaded: dict[str, str] = {}
     counts: Counter[str] = Counter()
     with zipfile.ZipFile(path) as archive:
         members = [m for m in archive.infolist() if not m.is_dir()]
@@ -157,13 +181,17 @@ def read_dailymed(path: Path | str) -> tuple[dict[str, int], dict[str, int]]:
                 continue
             with archive.open(m) as raw:
                 text = io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline="")
-                found, c = read_dailymed_rows(text)
+                found, days, c = read_dailymed_rows(text)
             counts["members_read"] += 1
             counts.update(c)
             for k, v in found.items():
-                versions[k] = max(v, versions.get(k, 0))
+                if v >= versions.get(k, 0):
+                    versions[k] = v
+                    uploaded.pop(k, None)
+                    if k in days:
+                        uploaded[k] = days[k]
     counts["distinct_set_ids"] = len(versions)
-    return versions, dict(counts)
+    return versions, uploaded, dict(counts)
 
 
 def load(ndc: Path | None, dailymed: Path | None) -> Listings:
@@ -179,8 +207,8 @@ def load(ndc: Path | None, dailymed: Path | None) -> Listings:
             "counts": counts,
         }
     if dailymed is not None:
-        versions, counts = read_dailymed(dailymed)
-        out.dailymed_versions = versions
+        versions, uploaded, counts = read_dailymed(dailymed)
+        out.dailymed_versions, out.dailymed_uploaded = versions, uploaded
         out.sources["dailymed"] = {
             "file": Path(dailymed).name,
             "date": Path(dailymed).parent.name,

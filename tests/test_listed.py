@@ -87,10 +87,26 @@ def test_read_dailymed_takes_the_highest_version_and_skips_other_members(tmp_pat
         "",
     ]
     path = dailymed_zip(tmp_path / "dm.zip", lines)
-    versions, counts = listed.read_dailymed(path)
+    versions, uploaded, counts = listed.read_dailymed(path)
     assert versions == {"set-bbbb": 4, "set-cccc": 0}
+    assert uploaded == {"set-bbbb": "2026-02-02"}  # the day of the version served
     assert counts["members_read"] == 1 and counts["members_skipped"] == 1
     assert counts["rows"] == 3 and counts["rows_without_version"] == 1
+
+
+def test_an_upload_date_that_cannot_be_read_is_counted_and_left_out():
+    lines = [
+        HEADER,
+        "set-a|f|02/02/2026|4|T",
+        "set-a|f|01/01/2026|3|T",  # an older version listed after it: its date is not taken
+        "set-b|f|01/01/2026|1|T",
+        "set-b|f|2026-03-03|2|T",  # the version served, its date in another form
+        "set-c|f||5|T",
+    ]
+    versions, uploaded, counts = listed.read_dailymed_rows(io.StringIO("\n".join(lines)))
+    assert versions == {"set-a": 4, "set-b": 2, "set-c": 5}
+    assert uploaded == {"set-a": "2026-02-02"}
+    assert counts["rows_without_date"] == 2
 
 
 def test_a_dailymed_file_of_another_shape_is_refused():

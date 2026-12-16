@@ -183,7 +183,8 @@ its file was made (`plainpairs listed-download`, then `plainpairs build --listed
   entry's `spl_id` (`ndc_match` says which).
 - **DailyMed's zip file metadata** (`dm_spl_zip_files_meta_data.zip`): `served_by_dailymed` is
   true when DailyMed lists the set id; `dailymed_version` is the version it serves. Only the set
-  id and the version are read.
+  id, the version and the version's upload date are read; the date is in no table (the weekly
+  update finds the file that holds a version by it: `docs/automation.md`).
 
 The flags describe the lists, not the medicines. A label on neither list may be for a product
 no longer marketed, or one these lists do not cover. The NDC flag equals the `openfda` block
