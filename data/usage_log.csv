@@ -964,3 +964,4 @@ time,method,host,path,query,status,bytes,seconds
 2026-12-09T16:03:19.664Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_monthly_update_nov2026.zip,,206,632811,0.200
 2026-12-09T16:03:57.498Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_monthly_update_nov2026.zip,,206,131072,0.195
 2026-12-09T16:03:58.695Z,GET,dailymed-data.nlm.nih.gov,/public-release-files/dm_spl_monthly_update_nov2026.zip,,206,632811,0.240
+2026-12-16T16:38:50.369Z,GET,api.fda.gov,/download.json,,200,603044,0.397

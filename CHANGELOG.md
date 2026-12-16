@@ -7,6 +7,15 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The weekly update starts over once when openFDA publishes an export during the run. A part
+  that does not belong to the export the listing names used to end the run
+  (`bulk.ExportChanged`), as on 2026-12-15. The update now waits 15 minutes (`plainpairs update
+  --retry-wait MINUTES`), reads the listing once more and starts over from it: the last
+  version's export, DailyMed's files and every part. The first attempt's folder is set aside
+  (`bulk.set_aside`), so none of its parts reach the second. A second such part ends the run as
+  before. `summary.json` records both listings and the wait (`export_retry`). The run's report
+  names the retry, and it now says why a failed update failed. `docs/automation.md` ("An export
+  published during a run") describes it.
 - The weekly update reads DailyMed's monthly update files. Early in each month DailyMed folds
   the past month's weekly files into one monthly file (`dm_spl_monthly_update_nov2026.zip`,
   2.41 GB). A weekday that no listed daily or weekly file covers is now covered by its month's
