@@ -120,14 +120,14 @@ def test_the_report_names_a_retry_and_why_the_update_failed():
     )
     retry = {
         "because": because,
-        "waited_seconds": 900.0,
+        "waited_seconds": 3600.0,
         "first_listing": {"export_date": "2026-12-14", "total_records": 265895},
         "second_listing": {"export_date": "2026-12-15", "total_records": 266001},
     }
     text = weekly.report({**SUMMARY, "export_retry": retry}, version="0.2.3")
     assert text.startswith("## PlainPairs weekly update: ready")
     assert "the first listing named 2026-12-14 (265,895 labels)" in text
-    assert "after 15 minutes the listing was read once more and named 2026-12-15" in text
+    assert "after 60 minutes the listing was read once more and named 2026-12-15" in text
     assert "the update failed" not in text
     failed = weekly.report(
         {

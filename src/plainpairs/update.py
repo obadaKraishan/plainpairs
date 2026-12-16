@@ -83,7 +83,7 @@ MAX_MONTHLY_RANGES = 60
 CALLS_KEPT_BACK = 20
 #: How long the update waits, in seconds, before it reads openFDA's listing again when a part
 #: did not belong to the export the listing named (openFDA was publishing during the run).
-RETRY_WAIT = 15 * 60.0
+RETRY_WAIT = 60 * 60.0
 #: What a summary says of a monthly file's MD5 when only some members were read.
 MD5_NOT_CHECKED = (
     "not checked: the page's MD5 covers the whole file, and only some members were read; each "

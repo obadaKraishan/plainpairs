@@ -25,9 +25,13 @@ name: Weekly update
 
 on:
   workflow_dispatch:
-  # The weekly run (docs/automation.md), away from the hour's start, GitHub's busiest moment.
+  # The weekly run (docs/automation.md, "When"). GitHub starts scheduled runs many hours late
+  # (13 to 20.5 hours for the first three), and openFDA seems to publish its exports overnight in
+  # the United States. Due at 02:23 UTC on Monday, a run misses that publication whether it
+  # starts on time (Sunday evening there) or that late (Monday, 15:00 to 23:00 UTC). Away from
+  # the hour's start, GitHub's busiest moment.
   schedule:
-    - cron: "23 7 * * 1" # Mondays, 07:23 UTC
+    - cron: "23 2 * * 1" # Mondays, 02:23 UTC
 
 permissions: {}
 
@@ -126,7 +130,7 @@ jobs:
           set +e
           uv run --no-sync python -I -m plainpairs update --from-pack "$RUNNER_TEMP/prev" \
             --work "$RUNNER_TEMP/work" --since "$since" --workers 4 \
-            --max-calls 120 --max-bytes 4000000000
+            --max-calls 120 --max-bytes 7000000000
           code=$?
           set -e
           summary="$RUNNER_TEMP/work/summary.json"
