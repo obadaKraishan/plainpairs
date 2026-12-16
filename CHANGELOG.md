@@ -9,7 +9,7 @@ All notable changes to this project are recorded here. The format follows
 ### Added
 - The weekly update starts over once when openFDA publishes an export during the run. A part
   that does not belong to the export the listing names used to end the run
-  (`bulk.ExportChanged`), as on 2026-12-15. The update now waits 15 minutes (`plainpairs update
+  (`bulk.ExportChanged`), as on 2026-12-15. The update now waits 60 minutes (`plainpairs update
   --retry-wait MINUTES`), reads the listing once more and starts over from it: the last
   version's export, DailyMed's files and every part. The first attempt's folder is set aside
   (`bulk.set_aside`), so none of its parts reach the second. A second such part ends the run as
@@ -87,6 +87,12 @@ All notable changes to this project are recorded here. The format follows
 - The README and the data card name version 0.2.2 (the export of 2026-12-09), the first version
   to read a DailyMed monthly file, published as the dataset commit "PlainPairs 0.2.2 (#3)"; the
   data card gives its figures.
+- The README and the data card name version 0.2.3 (the export of 2026-12-15), published as the
+  dataset commit "PlainPairs 0.2.3 (#4)"; the data card gives its figures, and why 137 labels
+  moved from `current` to `unlisted`.
+- The weekly run is due on Mondays at 02:23 UTC, not 07:23: GitHub has started it 13 to 20.5
+  hours late, and openFDA seems to publish overnight in the United States. Its download cap is 7
+  GB, not 4, with room for two full exports and DailyMed's files.
 - The weekly workflow's delivery step says only that the Hub accepts the token.
 - `.gitignore` covers `AGENTS.md`, like `CLAUDE.md`.
 
