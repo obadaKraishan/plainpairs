@@ -278,6 +278,7 @@ def test_the_update_records_the_full_release_and_the_last_day_read(tmp_path):
         "full_release": "2026-11-13",
         "updates_through": "2026-11-24",
         "update_files": ["w", "d1", "d2"],
+        "look_back_files": [],
     }
 
 
