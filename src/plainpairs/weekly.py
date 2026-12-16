@@ -43,6 +43,24 @@ def next_version(version: str) -> str:
 
 # --- the report (counts only) ------------------------------------------------------------------
 
+#: The reasons the update gives for labels left ``unlisted``, in the report's words.
+REASONS = {
+    "no_listed_file": "whose file is no longer listed",
+    "not_in_the_file": "not in the file of their upload day",
+    "no_upload_date": "with no upload date on DailyMed's list",
+    "replaced_on_dailymed": "replaced on DailyMed by a newer version",
+    "not_on_dailymeds_list": "not on DailyMed's list",
+    "uploaded_after_the_last_file": "uploaded after the last file DailyMed has posted",
+    "patient_text_missing": "with a patient text DailyMed's file does not hold",
+    "patient_text_differs": "with a patient text in other words",
+}
+
+
+def _by_reason(counts: dict[str, int]) -> str:
+    """``" (3 not on DailyMed's list, 1 ...)"``, or nothing when there is none."""
+    said = [f"{v:,} {REASONS.get(k, k.replace('_', ' '))}" for k, v in sorted(counts.items())]
+    return f" ({', '.join(said)})" if said else ""
+
 
 def usage(log_path: Path, since: str) -> dict[str, Any]:
     """Calls and bytes per host in the usage log since ``since`` (an ISO time in UTC)."""
@@ -138,9 +156,27 @@ def report(
             "covers the whole file only, so it was not checked"
         )
     if s.get("dailymed_member_check"):
-        lines.append(f"- the monthly file's member check: {s['dailymed_member_check']}")
+        lines.append(f"- the check of DailyMed's members: {s['dailymed_member_check']}")
     if s.get("dailymed_monthly_error"):
         lines.append(f"- the monthly file was not read: {s['dailymed_monthly_error']}")
+    if s.get("dailymed_look_back_error"):
+        lines.append(f"- the look-back was not read: {s['dailymed_look_back_error']}")
+    back = s.get("look_back")
+    if back:
+        files, kept = back.get("files") or {}, back.get("kept_unlisted") or {}
+        read = (
+            f"{len(files)} {'file' if len(files) == 1 else 'files'} read "
+            f"({', '.join(sorted(files))}) in {back.get('ranges', 0)} byte ranges, "
+            f"{back.get('bytes_fetched', 0) / 1e6:,.1f} MB"
+            if files
+            else "no file read"
+        )
+        lines.append(
+            f"- DailyMed look-back, for versions it published before openFDA's export had them "
+            f"(uploaded after {back.get('after')} through {back.get('through')}): "
+            f"{back.get('looked_for', 0):,} labels looked for, {back.get('found', 0):,} found; "
+            f"{read}; kept `unlisted`: {sum(kept.values()):,}{_by_reason(kept)}"
+        )
     ch = s.get("changes")
     if ch is not None:
         lines.append(
@@ -158,6 +194,12 @@ def report(
                 ", ".join(f"{k.replace('_', ' ')} {v:,}" for k, v in sorted(moved.items()))
                 or "none"
             )
+        )
+    fell = s.get("fell_although_served")
+    if fell is not None:
+        lines.append(
+            "- fell from `current` although DailyMed serves their version: "
+            f"{fell.get('labels', 0):,}{_by_reason(fell.get('by_reason') or {})}"
         )
     conf = s.get("configurations")
     if conf:

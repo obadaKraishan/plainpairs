@@ -19,12 +19,16 @@
    from the update files (:mod:`plainpairs.structure`). From a monthly file it reads only the
    members of the set ids whose versions are still to be found (:func:`needed_set_ids`), by
    byte ranges, each checked against the zip directory's CRC-32 and size; a member that fails
-   stops the update;
+   stops the update. Then it looks back (:func:`plan_look_back`): DailyMed may publish a version
+   days before openFDA's export has it, in a file an earlier update read and passed over. Those
+   versions are found by their upload date on DailyMed's label list and read in the same way
+   from the listed file that covers it;
 5. builds again with the structure (the two configurations) and the hand sheet's rule status
    carried from the last build; copies the NCI tables (read on their own three-month schedule)
    and records their SHA-256;
 6. writes the ``changes`` table against the last build, counts the labels that moved between
-   ``current`` and ``unlisted``, runs the codes and the release check, and writes
+   ``current`` and ``unlisted`` (and those that fell although DailyMed serves their version,
+   which should be none), runs the codes and the release check, and writes
    ``summary.json`` (counts only, never text).
 
 openFDA writes a new export over the old one's files, so a run that meets a publication finds
@@ -65,7 +69,7 @@ from plainpairs import (
     structure,
     tables,
 )
-from plainpairs.client import RangeNotHonored
+from plainpairs.client import RangeNotHonored, SourceBlocked
 
 #: A daily file (``dm_spl_daily_update_MMDDYYYY.zip``), a weekly one
 #: (``dm_spl_weekly_update_MMDDYY_MMDDYY.zip``, Monday to Friday, two-digit years) or a monthly
@@ -77,8 +81,8 @@ _UPDATE = re.compile(
     r"MD5 checksum:\s*([0-9a-fA-F]{32})"
 )
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-#: The most byte ranges a monthly file's members are read in, and the calls kept back from the
-#: call cap for retries (the update's cap is 120 calls; about 25 go to the other files).
+#: The most byte ranges one file's members are read in, and the calls kept back from the call
+#: cap for retries (the update's cap is 200 calls; about 25 go to the files read whole).
 MAX_MONTHLY_RANGES = 60
 CALLS_KEPT_BACK = 20
 #: How long the update waits, in seconds, before it reads openFDA's listing again when a part
@@ -270,13 +274,130 @@ def needed_set_ids(
 @dataclass(frozen=True)
 class UpdateChoice:
     """DailyMed's update files chosen for one update, and the days they cover; for each chosen
-    monthly file, its zip directory (read by ranges); and, if one could not be read, why the
-    update must stop before downloading anything."""
+    monthly file, its zip directory (read by ranges); if one could not be read, why the update
+    must stop before downloading anything; and every file the page lists, for the look-back."""
 
     files: list[UpdateFile]
     coverage: dict
     directories: dict[str, remote_zip.RemoteZip] = field(default_factory=dict)
     stop: str = ""
+    listed: list[UpdateFile] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class LookBack:
+    """The versions to look back for: the listed files to open, oldest first, with the set ids
+    wanted from each; and every set id looked for, with the reason it stays without structure
+    if no file gives its version (:data:`LOOK_BACK_REASONS`). Set ids are in lower case."""
+
+    files: list[UpdateFile]
+    wanted: dict[str, set[str]]
+    labels: dict[str, str]
+    same_version_served: int = 0
+
+
+#: Why a label looked for stays without structure. One whose version is found can still be
+#: ``unlisted``, for its patient text (:data:`plainpairs.structure.UNLISTED_REASONS`).
+LOOK_BACK_REASONS = (
+    "no_listed_file",  # no file DailyMed still lists (or serves) covers its version's upload day
+    "not_in_the_file",  # the file that covers that day does not hold its version
+    "no_upload_date",  # DailyMed serves its version, and the list gives no date for it
+    "replaced_on_dailymed",  # DailyMed serves a newer version; no file read holds this one
+    "not_on_dailymeds_list",  # the list has neither its version nor a newer one, as above
+)
+
+
+def _covering(files: list[UpdateFile], day: str) -> UpdateFile | None:
+    """The listed file that covers ``day``: a weekly one first, then a daily, then a monthly."""
+    for kind in ("weekly", "daily", "monthly"):
+        for f in files:
+            if f.kind == kind and f.first_day <= day <= f.day:
+                return f
+    return None
+
+
+def plan_look_back(
+    labels: list[dict[str, Any]],
+    need: set[str],
+    other_version: set[str],
+    listings: listed.Listings,
+    files: list[UpdateFile],
+    already_read: list[UpdateFile],
+    after: str,
+    through: str,
+) -> LookBack:
+    """Which listed files hold versions an earlier update passed over.
+
+    DailyMed often publishes a version before openFDA's export has it. An update keeps only the
+    versions that match the export of its day, and the next one reads only the files of the days
+    after ``through`` (the last day already read through), so such a version would never be read.
+    Of the labels still without structure (``need``), two kinds are looked for:
+
+    - DailyMed serves the label's own version, uploaded after the full release (``after``) and no
+      later than ``through``: in the file that covers the upload day;
+    - its reason is ``other_version`` and DailyMed serves a newer version, or none: the list does
+      not date the version, so it is looked for in every file from the full release to the day
+      it was replaced (or ``through``).
+
+    A file ``already_read`` in this update is never opened again. Nothing is kept from one update
+    to the next: the list's dates are enough.
+    """
+    wanted: dict[str, set[str]] = {}
+    why: dict[str, str] = {}
+    same = 0
+
+    def read_before(day: str) -> bool:
+        return any(f.first_day <= day <= f.day for f in already_read)
+
+    for lab in labels:
+        sid, version = lab["set_id"].lower(), lab["version"]
+        if sid not in need or version is None:
+            continue
+        served, day = listings.dailymed_versions.get(sid), listings.dailymed_uploaded.get(sid)
+        if served == version:
+            if day is None:
+                why[sid] = "no_upload_date"
+                continue
+            if not after < day <= through:
+                continue
+            same += 1
+            days = [day]
+            why[sid] = "not_in_the_file"
+            if not read_before(day) and _covering(files, day) is None:
+                why[sid] = "no_listed_file"
+        elif sid in other_version:
+            replaced = served is not None and served > version
+            days = _span(after, min(day, through) if replaced and day else through)
+            if not days:
+                continue
+            why[sid] = "replaced_on_dailymed" if replaced else "not_on_dailymeds_list"
+        else:
+            continue
+        for d in days:
+            f = None if read_before(d) else _covering(files, d)
+            if f is not None:
+                wanted.setdefault(f.name, set()).add(sid)
+    return LookBack([f for f in files if f.name in wanted], wanted, why, same)
+
+
+def other_version_set_ids(prev_tables: Path, structure_dirs: list[Path]) -> set[str]:
+    """The set ids (lower case) that DailyMed's files hold in some version, by the structure
+    folders given, and those the last build left as ``other_version`` (a build started from a
+    published pack knows only the ``current`` labels' versions). A label without structure among
+    them is one whose version was not found, not one DailyMed never held."""
+    out: set[str] = set()
+    for d in structure_dirs:
+        path = Path(d) / "index.parquet"
+        if path.exists():
+            out |= {
+                s.lower()
+                for s in pq.read_table(path, columns=["set_id"])["set_id"].to_pylist()
+                if s
+            }
+    labels = pq.read_table(
+        Path(prev_tables) / "labels.parquet", columns=["set_id", "unlisted_reason"]
+    ).to_pylist()
+    return out | {r["set_id"].lower() for r in labels if r["unlisted_reason"] == "other_version"}
 
 
 class Sources(Protocol):
@@ -293,6 +414,8 @@ class Sources(Protocol):
     def dailymed_members(
         self, choice: UpdateChoice, need: set[str]
     ) -> tuple[list[Path], dict[str, Any]]: ...
+
+    def dailymed_look_back(self, back: LookBack) -> tuple[list[Path], dict[str, Any]]: ...
 
 
 @dataclass
@@ -338,7 +461,7 @@ class OnlineSources:
         cov = coverage(listed_files, files, after, until)
         directories: dict[str, remote_zip.RemoteZip] = {}
         if cov["weekdays_missing"]:
-            return UpdateChoice(files, cov)
+            return UpdateChoice(files, cov, listed=listed_files)
         for f in files:
             if f.kind != "monthly":
                 continue
@@ -348,12 +471,14 @@ class OnlineSources:
                 directories[f.name] = remote_zip.read_directory(self.client, f.url)
             except (remote_zip.RemoteZipError, RangeNotHonored) as exc:
                 self.log(f"DailyMed monthly file {f.name}: its zip directory was not read ({exc})")
-                return UpdateChoice(files, cov, directories, "dailymed_monthly_unreadable")
+                return UpdateChoice(
+                    files, cov, directories, "dailymed_monthly_unreadable", listed_files
+                )
             self.log(
                 f"DailyMed monthly file {f.name} ({f.size_text}): zip directory read by byte "
                 f"ranges, {len(directories[f.name].members):,} entries"
             )
-        return UpdateChoice(files, cov, directories)
+        return UpdateChoice(files, cov, directories, listed=listed_files)
 
     def dailymed_download(self, choice: UpdateChoice) -> list[Path]:
         """The chosen daily and weekly files, whole and checked against the page's MD5 (a
@@ -385,40 +510,87 @@ class OnlineSources:
                 continue
             rz = choice.directories[f.name]
             wanted = members_needed(rz.members, need)
-            budget = self.client.budget
-            max_ranges = max(
-                1, min(MAX_MONTHLY_RANGES, budget.max_calls - budget.calls - CALLS_KEPT_BACK)
+            path, counts[f.name] = self._read_members(
+                f, rz, wanted, len(need), "members", self._ranges_left()
             )
-            self.log(
-                f"DailyMed monthly file {f.name}: {len(wanted):,} members needed; reading them "
-                f"in at most {max_ranges} byte ranges"
-            )
-            stem = f.name.removesuffix(".zip")
-            dest = Path(self.updates_root) / f.day / f"{stem}.members-{self.day}.zip"
-            got: dict[str, Any] = {"members": 0, "ranges": 0, "bytes_fetched": 0}
-            if wanted:
-                got = remote_zip.fetch_members(self.client, rz, wanted, dest, max_ranges)
-                paths.append(dest)
-            counts[f.name] = {
-                "route": "members by byte ranges",
-                "listed_size": f.size_text,
-                "listed_labels": f.labels,
-                "size_bytes": rz.size,
-                "directory_bytes": rz.directory_bytes,
-                "directory_calls": rz.calls,
-                "set_ids_needed": len(need),
-                "members_needed": len(wanted),
-                **{k: got[k] for k in ("members", "ranges", "bytes_fetched")},
-                "member_bytes": got.get("member_bytes", 0),
-                "sha256": got.get("sha256"),
-                "checks": "CRC-32 and size of every member read, from the zip directory",
-                "md5": MD5_NOT_CHECKED,
-                **remote_zip.name_counts(rz.members),
-            }
-            if wanted:
-                note = dest.with_name(dest.name + ".json")
-                durable.write_once(note, json.dumps(counts[f.name], indent=1).encode("utf-8"))
+            paths += [path] if path else []
         return paths, counts
+
+    def dailymed_look_back(self, back: LookBack) -> tuple[list[Path], dict[str, Any]]:
+        """For each file of the look-back, its zip directory and then the members of the set ids
+        wanted from it, read and checked as a monthly file's are. The files with the fewest
+        members are read first, so the calls they do not use go to the others. The page was read
+        before the build: a file DailyMed has taken away since then (HTTP 404 or 410) is left out
+        of the counts, like one the page no longer lists."""
+        paths: list[Path] = []
+        counts: dict[str, Any] = {}
+        plans = []
+        for f in back.files:
+            try:
+                rz = remote_zip.read_directory(self.client, f.url)
+            except SourceBlocked as exc:
+                if exc.status not in (404, 410):
+                    raise
+                self.log(f"DailyMed {f.kind} file {f.name} is no longer served: {exc}")
+                continue
+            plans.append((f, rz, members_needed(rz.members, back.wanted[f.name])))
+        plans.sort(key=lambda p: len(p[2]))
+        for i, (f, rz, wanted) in enumerate(plans):
+            path, counts[f.name] = self._read_members(
+                f, rz, wanted, len(back.wanted[f.name]), "look-back",
+                self._ranges_left(len(plans) - i),
+            )  # fmt: skip
+            paths += [path] if path else []
+        return paths, counts
+
+    def _ranges_left(self, files: int = 1) -> int:
+        """The most byte ranges the next of ``files`` files may be read in: an equal share of the
+        calls left, less those kept back, and never more than :data:`MAX_MONTHLY_RANGES`."""
+        budget = self.client.budget
+        left = budget.max_calls - budget.calls - CALLS_KEPT_BACK
+        return max(1, min(MAX_MONTHLY_RANGES, left // files))
+
+    def _read_members(
+        self,
+        f: UpdateFile,
+        rz: remote_zip.RemoteZip,
+        wanted: list[remote_zip.Member],
+        set_ids: int,
+        what: str,
+        max_ranges: int,
+    ) -> tuple[Path | None, dict[str, Any]]:
+        """The members ``wanted`` of one file, read by ranges into a new zip (none when there is
+        nothing to read), and the counts, also written beside it."""
+        self.log(
+            f"DailyMed {f.kind} file {f.name}: {len(wanted):,} members needed"
+            + (f"; reading them in at most {max_ranges} byte ranges" if wanted else "")
+        )
+        stem = f.name.removesuffix(".zip")
+        dest = Path(self.updates_root) / f.day / f"{stem}.{what}-{self.day}.zip"
+        got: dict[str, Any] = {"members": 0, "ranges": 0, "bytes_fetched": 0}
+        if wanted:
+            got = remote_zip.fetch_members(self.client, rz, wanted, dest, max_ranges)
+        counts = {
+            "route": "members by byte ranges",
+            "listed_size": f.size_text,
+            "listed_labels": f.labels,
+            "size_bytes": rz.size,
+            "directory_bytes": rz.directory_bytes,
+            "directory_calls": rz.calls,
+            "set_ids_needed": set_ids,
+            "members_needed": len(wanted),
+            **{k: got[k] for k in ("members", "ranges", "bytes_fetched")},
+            "member_bytes": got.get("member_bytes", 0),
+            "sha256": got.get("sha256"),
+            "checks": "CRC-32 and size of every member read, from the zip directory",
+            "md5": MD5_NOT_CHECKED,
+            **remote_zip.name_counts(rz.members),
+        }
+        if not wanted:
+            return None, counts
+        note = dest.with_name(dest.name + ".json")
+        durable.write_once(note, json.dumps(counts, indent=1).encode("utf-8"))
+        return dest, counts
 
 
 def previous_from_pack(pack_dir: Path, out_dir: Path) -> tuple[Path, Path]:
@@ -510,6 +682,8 @@ def _carry_structure(
             ni += pq.read_table(Path(d) / "index.parquet").to_pylist()
         if (Path(d) / "structure.parquet").exists():
             ns += pq.read_table(Path(d) / "structure.parquet").to_pylist()
+    # A version two files hold (a week that runs into the next month) is taken once.
+    ns = list({(r["set_id"], r["version"], r["section"]): r for r in ns}.values())
     fresh = {(r["set_id"], r["version"]) for r in ns}
     rows = [
         r
@@ -535,6 +709,62 @@ def _carry_structure(
         json.dumps({"release_date": release_date}), encoding="utf-8"
     )
     return {"structure_rows_carried": len(rows) - len(ns), "structure_rows_new": len(ns)}
+
+
+def _look_back_counts(
+    back: LookBack, files: dict[str, Any], back_dir: Path, labels: list[dict[str, Any]]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The look-back's counts for the summary, and the labels it leaves ``unlisted`` (set id in
+    lower case -> reason): why the version was not found or, if it was, the label's own reason."""
+    found: set[str] = set()
+    if (back_dir / "index.parquet").exists():
+        index = pq.read_table(back_dir / "index.parquet", columns=["set_id", "version_match"])
+        found = {r["set_id"] for r in index.to_pylist() if r["version_match"]} & set(back.labels)
+    gone = {sid for f in back.files if f.name not in files for sid in back.wanted[f.name]}
+    kept = {}
+    for r in labels:
+        sid = r["set_id"].lower()
+        if sid in back.labels and r["configuration"] == "unlisted":
+            why = back.labels[sid]
+            if why == "not_in_the_file" and sid in gone:
+                why = "no_listed_file"
+            kept[sid] = r["unlisted_reason"] if sid in found else why
+    counts = {
+        "looked_for": len(back.labels),
+        "same_version_served": back.same_version_served,
+        "found": len(found),
+        "ranges": sum(f["ranges"] for f in files.values()),
+        "bytes_fetched": sum(f["bytes_fetched"] for f in files.values()),
+        "kept_unlisted": dict(sorted(Counter(kept.values()).items())),
+        "files": files,
+    }
+    return counts, kept
+
+
+def _fell_although_served(
+    old: dict[str, str],
+    labels: list[dict[str, Any]],
+    kept: dict[str, str],
+    uploaded: dict[str, str],
+    through: str,
+) -> dict[str, Any]:
+    """How many labels fell from ``current`` to ``unlisted`` although DailyMed serves their
+    version (it should be none), by reason: the look-back's (``kept``), or an upload after the
+    last day DailyMed's files cover (the next update reads it), or the label's own."""
+    reasons: Counter[str] = Counter()
+    for r in labels:
+        if old.get(r["set_id"]) != "current" or r["configuration"] != "unlisted":
+            continue
+        if r["dailymed_version"] is None or r["dailymed_version"] != r["version"]:
+            continue
+        sid = r["set_id"].lower()
+        if sid in kept:
+            reasons[kept[sid]] += 1
+        elif uploaded.get(sid, "") > through:
+            reasons["uploaded_after_the_last_file"] += 1
+        else:
+            reasons[r["unlisted_reason"]] += 1
+    return {"labels": sum(reasons.values()), "by_reason": dict(sorted(reasons.items()))}
 
 
 def _write_summary(work: Path, summary: dict[str, Any]) -> None:
@@ -701,6 +931,28 @@ def _attempt(
             monthly_dir = work / "structure-monthly"
             structure.build(got, new_export, first, monthly_dir, workers=1, log=lambda s: None)
             new_dirs.append(monthly_dir)
+    back = LookBack([], {}, {})
+    if listings.has_dailymed:
+        back = plan_look_back(
+            labels_new,
+            needed_set_ids(prev_structure, new_dirs, labels_new),
+            other_version_set_ids(prev_tables, [prev_structure, *new_dirs]),
+            listings, choice.listed, choice.files, prev_full, prev_release,
+        )  # fmt: skip
+    looked: dict[str, Any] = {}
+    back_dir = work / "structure-look-back"
+    if back.files:
+        try:
+            got, looked = sources.dailymed_look_back(back)
+        except remote_zip.MemberCheckFailed as exc:
+            summary["dailymed_member_check"] = str(exc)
+            return _stop(work, summary, "dailymed_member_check_failed")
+        except (remote_zip.RemoteZipError, RangeNotHonored) as exc:
+            summary["dailymed_look_back_error"] = str(exc)
+            return _stop(work, summary, "dailymed_look_back_unreadable")
+        if got:
+            structure.build(got, new_export, first, back_dir, workers=1, log=lambda s: None)
+            new_dirs.append(back_dir)
     merged = work / "structure"
     # Read through the last day the chosen files cover (never the export day itself when it has no
     # file yet): the next update starts after that day, so a file DailyMed posts later is read.
@@ -731,7 +983,8 @@ def _attempt(
     )
     moved: Counter[str] = Counter()
     new_conf = pq.read_table(
-        final / "labels.parquet", columns=["set_id", "configuration"]
+        final / "labels.parquet",
+        columns=["set_id", "version", "configuration", "unlisted_reason", "dailymed_version"],
     ).to_pylist()
     for r in new_conf:
         before = old.get(r["set_id"])
@@ -739,11 +992,18 @@ def _attempt(
             moved[f"{before}_to_{r['configuration']}"] += 1
     summary["moved"] = dict(moved)
     summary["configurations"] = dict(Counter(r["configuration"] for r in new_conf))
+    if listings.has_dailymed:
+        counts, kept = _look_back_counts(back, looked, back_dir, new_conf)
+        summary["look_back"] = {"after": prev_full, "through": prev_release, **counts}
+        summary["fell_although_served"] = _fell_although_served(
+            old, new_conf, kept, listings.dailymed_uploaded, through
+        )
     built = json.loads((final / "build_summary.json").read_text(encoding="utf-8"))
     built["dailymed"] = {
         "full_release": prev_full,
         "updates_through": through,
         "update_files": [f.name for f in choice.files],
+        "look_back_files": [f.name for f in back.files if f.name in looked],
     }
     (final / "build_summary.json").write_text(json.dumps(built, indent=1), encoding="utf-8")
     codes.build(

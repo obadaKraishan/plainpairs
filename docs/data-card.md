@@ -71,7 +71,8 @@ dropped them. Each has a new version in this export (`unlisted_reason` is `other
 2026-12-09 DailyMed's list already gave 136 of them in that version, while openFDA's export still
 held the version before it. The update files read for this version do not hold those versions, so
 the labels have no measures from structure here. They keep their measures from the JSON, as every
-`unlisted` label does.
+`unlisted` label does. Versions after this one are built by an update that looks back for such
+versions (`docs/automation.md`, "A version DailyMed published before openFDA's export").
 
 ## Version 0.2.2 (export of 2026-12-09)
 Built and delivered by the weekly workflow, published on 2026-12-09 as the dataset commit

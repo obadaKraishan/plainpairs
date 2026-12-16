@@ -278,6 +278,7 @@ def test_the_update_records_the_full_release_and_the_last_day_read(tmp_path):
         "full_release": "2026-11-13",
         "updates_through": "2026-11-24",
         "update_files": ["w", "d1", "d2"],
+        "look_back_files": [],
     }
 
 
@@ -343,8 +344,9 @@ def test_the_weekly_workflow_is_one_job_with_the_token_in_one_step():
     assert ("schedule:" in wf.split("\npermissions:")[0]) == (on == "true")
     # early on Monday, clear of openFDA's overnight publication even when GitHub starts it late
     assert re.findall(r'cron: "([^"]+)"', wf) == (["23 2 * * 1"] if on == "true" else [])
-    # room for two attempts (two full exports) and DailyMed's files, and time for the wait
-    assert "--max-calls 120 --max-bytes 7000000000" in wf
+    # room for two attempts (two full exports), DailyMed's files and the look-back's ranges, and
+    # time for the wait
+    assert "--max-calls 200 --max-bytes 7000000000" in wf
     assert (
         int(re.search(r"timeout-minutes: (\d+)", wf).group(1)) * 60 >= update.RETRY_WAIT + 3 * 3600
     )
